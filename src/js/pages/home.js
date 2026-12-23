@@ -1,16 +1,20 @@
-// Glass controls keep instances and launch actions close without covering the landscape.
+// The Play page: a lobby over the landscape (instance, version, Play), then, as you scroll down while the
+// world blurs away behind it, your instances, the selected instance's settings and the launcher's settings.
+// The friends list stays on the right the whole way down.
 import {
-  featuredServer, launchInstance, orbitInstance, playOrbitClient,
-  refreshLauncherData, runningCount, spotlightInstance, stopInstance,
+  launchInstance, orbitInstance, playOrbitClient, refreshLauncherData, spotlightInstance, stopInstance,
 } from '../actions.js';
 import { openNewInstanceDialog } from '../dialogs/new-instance.js';
 import { revealInstanceFolder } from './instance/shared.js';
 import { navigate } from '../router.js';
-import { activeAccount, prefs, store } from '../store.js';
+import { prefs, store, activeAccount } from '../store.js';
 import { launcherAvailability } from '../load-state.js';
 import { mountAdventCalendar } from '../components/advent-calendar.js';
-import { animateSurface } from '../motion.js';
-import { formatDuration, html, icon, instanceIcon, loaderLabel, relativeTime, setHtml, showMenu, spinner } from '../ui.js';
+import { adventSeason, adventNow } from '../advent.js';
+import { friendName, friendStatus } from '../friends.js';
+import { callFriend, inCall, partySupported } from '../party.js';
+import { paintScenes } from '../lobby-art.js';
+import { html, icon, loaderLabel, playerHead, relativeTime, setHtml, showMenu, spinner } from '../ui.js';
 
 const ORBIT_PLACEHOLDER = {
   id: '__orbit-client', name: 'Orbit Client', gameVersion: '1.21.11',
@@ -30,109 +34,211 @@ function selectedInstance() {
   return list.find((item) => item.id === id) ?? list[0];
 }
 
-const instanceArtwork = (item, size = 48) => instanceIcon(item, size);
+const byId = (id) => instances().find((item) => item.id === id);
+const shortVersion = (v = '') => v.replace(/^1\./, '');
+const scene = (item, w, h, cls = '') => html`<canvas class="${cls}" data-scene="${item.id}" width="${w}" height="${h}" aria-hidden="true"></canvas>`;
 
 export function render(root) {
-  root.classList.add('page-play');
-  setHtml(root, html`<div class="play-home">
-    <header class="home-intro" aria-labelledby="home-heading">
-      <div class="edition-label">${icon('gamepad')} Minecraft: Java Edition</div>
-      <h1 id="home-heading">Minecraft.<br>Your way.</h1>
-      <p>Your worlds. Your adventures. Your Minecraft.</p>
-      <a class="home-explore" href="#/discover">Find something new ${icon('arrow-right', 'icon-sm')}</a>
-    </header>
-    <div class="home-bottom">
-      <div class="home-dashboard">
-        <section class="launch-card glass" aria-label="Selected instance" data-launch-card></section>
-        <section class="home-library glass" aria-labelledby="home-library-heading" data-library></section>
-      </div>
-      <aside class="home-side glass" aria-labelledby="home-side-heading" data-home-side></aside>
-      <div class="home-footer"><span class="home-welcome" data-welcome></span><span>Made for the way you play.</span></div>
-    </div>
-  </div>`);
+  root.classList.add('page-play', 'lobby-page');
+  document.documentElement.classList.add('is-lobby');
+  const view = document.getElementById('view');
 
-  const disposeSide = mountAdventCalendar(root.querySelector('[data-home-side]'));
-  const launchEl = root.querySelector('[data-launch-card]');
-  const libraryEl = root.querySelector('[data-library]');
+  setHtml(root, html`
+    <section class="lobby-sec lobby-play" data-sec="play" aria-label="Play">
+      <div class="lobby-stage">
+        <div class="playbar lg" data-playbar></div>
+        <button class="lobby-hint" data-to="instances">Instances ${icon('chevron-down', 'icon-sm')}</button>
+      </div>
+    </section>
+    <section class="lobby-sec" data-sec="instances" aria-labelledby="lobby-inst-h">
+      <h2 class="lobby-h" id="lobby-inst-h">Your instances</h2>
+      <div data-shelf></div>
+      <h3 class="lobby-rowh">Start something new</h3>
+      <div class="lobby-shelf is-new">
+        <button class="lobby-new" data-new><span class="lobby-new-art">${icon('plus')}</span><b>New instance</b><small>Pick a version and loader</small></button>
+        <button class="lobby-new" data-import><span class="lobby-new-art">${icon('download')}</span><b>Import</b><small>From another launcher or a modpack file</small></button>
+        <button class="lobby-new" data-go="/discover/modpack"><span class="lobby-new-art">${icon('package')}</span><b>Modpacks</b><small>Browse in Discover</small></button>
+      </div>
+      ${adventSeason(adventNow()) !== 'off' && html`<section class="lobby-advent lobby-solid" data-advent aria-labelledby="home-side-heading"></section>`}
+    </section>
+    <section class="lobby-sec" data-sec="customize" aria-label="Selected instance"><div data-customize></div></section>
+    <section class="lobby-sec" data-sec="settings" aria-labelledby="lobby-set-h">
+      <h2 class="lobby-h" id="lobby-set-h">Settings</h2>
+      <div class="lobby-settings" data-settings></div>
+    </section>`);
+
+  const playbar = root.querySelector('[data-playbar]');
+  const shelf = root.querySelector('[data-shelf]');
+  const customize = root.querySelector('[data-customize]');
+  const adventEl = root.querySelector('[data-advent]');
+  const disposeAdvent = adventEl ? mountAdventCalendar(adventEl) : () => {};
+  let disposeSettings = () => {};
+  import('./settings.js').then(({ mountSettings }) => {
+    if (!root.isConnected) return;
+    disposeSettings = mountSettings(root.querySelector('[data-settings]'), () => view.scrollTo({ top: 0, behavior: 'smooth' })) ?? (() => {});
+  });
+
+  // ---------- friends (fixed, outside the page so page transitions don't move it) ----------
+  const friendsEl = document.createElement('aside');
+  friendsEl.className = 'lobby-friends lg';
+  friendsEl.setAttribute('aria-label', 'Friends');
+  document.querySelector('.app').append(friendsEl);
+  let filter = '';
+
+  function drawFriends() {
+    const social = store.state.social;
+    const signedIn = !!activeAccount();
+    const all = social.friends ?? [];
+    const match = (f) => !filter || friendName(f).toLowerCase().includes(filter);
+    const online = all.filter((f) => f.online && match(f)).sort((a, b) => friendName(a).localeCompare(friendName(b)));
+    const offline = all.filter((f) => !f.online && match(f)).sort((a, b) => friendName(a).localeCompare(friendName(b)));
+    const canCall = partySupported();
+    const row = (f) => {
+      const unread = store.state.unread.get(f.uuid) ?? 0;
+      return html`<div class="lf-row ${f.online ? '' : 'is-off'}">
+        <span class="lf-head">${playerHead({ uuid: f.uuid, username: friendName(f) }, 30)}</span>
+        <span class="lf-who"><b class="truncate">${friendName(f)}</b><small class="truncate"><i></i>${f.online ? friendStatus(f) : 'Offline'}</small></span>
+        <span class="lf-acts">
+          ${f.online && canCall && !inCall(f.uuid) && html`<button class="lf-btn" data-call="${f.uuid}" aria-label="Call ${friendName(f)}" data-tip="Call">${icon('phone')}</button>`}
+          <button class="lf-btn" data-chat="${f.uuid}" aria-label="Chat with ${friendName(f)}" data-tip="Chat">${icon('chat')}${unread > 0 && html`<span class="lf-unread">${unread}</span>`}</button>
+        </span>
+      </div>`;
+    };
+    const focused = document.activeElement?.matches?.('.lobby-friends [data-filter]');
+    setHtml(friendsEl, html`
+      <header class="lf-top"><b>Friends</b>${signedIn && social.loaded && html`<span>${all.filter((f) => f.online).length} online</span>`}<button class="lf-btn lf-add lg" data-go="/friends" aria-label="Add friends" data-tip="Add friends">${icon('user-plus')}</button></header>
+      ${!signedIn ? html`<p class="lf-empty">Sign in to see your friends.</p>`
+        : !social.loaded ? html`<p class="lf-empty">${social.error || 'Loading friends…'}</p>`
+        : !all.length ? html`<p class="lf-empty">No friends yet.<button class="lf-link" data-go="/friends">Add a friend</button></p>`
+        : html`
+          <label class="lf-search">${icon('search', 'icon-sm')}<input data-filter placeholder="Find a friend" value="${filter}" aria-label="Find a friend"></label>
+          <div class="lf-list">
+            ${online.length > 0 && html`<div class="lf-grp">Online</div>${online.map(row)}`}
+            ${offline.length > 0 && html`<div class="lf-grp">Offline</div>${offline.map(row)}`}
+            ${!online.length && !offline.length && html`<p class="lf-empty">No one called “${filter}”.</p>`}
+          </div>`}`);
+    if (focused) {
+      const input = friendsEl.querySelector('[data-filter]');
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
+  // ---------- the play bar ----------
   const select = (id) => {
-    const changed = selectedInstance().id !== id;
     prefs.set('play.selected', id);
     draw();
-    if (changed) void animateSurface(launchEl, { from: .85, offset: 3 });
   };
 
   function draw() {
     const availability = launcherAvailability(store.state);
-    const knownInstances = availability.instances === 'ready';
-    launchEl.classList.toggle('is-loading', availability.instances === 'loading');
+    const known = availability.instances === 'ready';
     const selected = selectedInstance();
-    const list = instances();
     const running = store.state.running.has(selected.id);
     const launching = store.state.launching.has(selected.id) || (selected.placeholder && store.state.orbitInstalling);
-    const copies = runningCount(selected.id);
-    const server = featuredServer();
-    const defaultMemory = store.state.settings?.defaultMemoryMax ?? 4096;
-    const ownMemory = selected.memoryMax > 0 ? selected.memoryMax : null;
-    const memory = ((ownMemory ?? defaultMemory) / 1024).toFixed(1);
-    const memoryLabel = ownMemory && ownMemory !== defaultMemory ? 'configured' : 'default';
-    // `installed` means the game files are on disk; otherwise Play downloads them first.
     const needsInstall = selected.placeholder || selected.installed === false;
-    const status = running ? (copies > 1 ? `${copies} games running` : 'Game running') : !availability.canLaunch ? (availability.unavailable ? 'Data unavailable' : 'Loading launcher data') : launching ? 'Preparing game' : needsInstall ? 'Ready to install' : 'Ready to play';
 
-    setHtml(launchEl, html`
-      <div class="launch-card-top">
-        <span class="home-section-label">Let’s play</span>
-        <span class="home-state ${running ? 'is-live' : ''} ${!availability.canLaunch && !running ? 'is-unavailable' : ''}" role="status"><i class="${launching ? 'is-busy' : ''}"></i>${status}</span>
-      </div>
-      <div class="selected-instance">
-        ${instanceArtwork(selected, 56)}
-        <div class="grow"><h2 class="truncate">${selected.name}</h2><p>${knownInstances ? html`Minecraft ${selected.gameVersion}<span class="meta-dot">·</span>${loaderLabel(selected.loader)}` : availability.unavailable ? 'Instance data unavailable' : 'Waiting for your instance data'}</p></div>
-        <button class="home-round-btn" data-switch aria-label="Change selected instance" aria-haspopup="menu" ${!knownInstances ? 'disabled' : ''}>${icon('chevron-down')}</button>
-      </div>
-      <div class="home-instance-meta">
-        <span>${icon('package')} ${knownInstances ? selected.modCount ?? 0 : '-'} mods</span>
-        <span>${icon('cpu')} ${availability.settings === 'ready' ? memory : '-'} GB ${memoryLabel}</span>
-        <span>${icon('clock')} ${knownInstances ? formatDuration(selected.playTimeSecs ?? 0) : '-'}</span>
-      </div>
-      <div class="home-launch-actions">
-        ${running
-          ? html`<button class="home-play-btn is-stop" data-stop="${selected.id}">${icon('square')} Stop game</button>`
-          : !availability.canLaunch
-            ? html`<button class="home-play-btn" data-retry-data ${store.state.refreshingData || !availability.unavailable ? 'disabled' : ''}>${icon('refresh')}${store.state.refreshingData ? 'Reconnecting…' : availability.unavailable ? 'Retry connection' : 'Loading launcher data…'}${icon('arrow-right')}</button>`
-          : html`<button class="home-play-btn" data-launch ${launching ? 'disabled' : ''}>${launching ? spinner() : icon('play', 'icon-fill')}${launching ? 'Preparing game…' : needsInstall ? 'Install & play' : 'Play Minecraft'}${!launching && icon('arrow-right')}</button>`}
-        ${!selected.placeholder && html`<button class="home-round-btn home-manage" data-go="/instance/${selected.id}" aria-label="Manage ${selected.name}" data-tip="Manage instance">${icon('settings')}</button>`}
-      </div>
-      <div class="home-launch-foot">
-        ${!availability.canLaunch && !running
-          ? html`<span>${icon('info', 'icon-sm')} Connect to check installation and launch readiness.</span>`
-          : running
-          ? html`<button class="home-text-btn" data-launch-another ${launching ? 'disabled' : ''}>${icon('plus', 'icon-sm')} Launch another copy</button>`
-          : server
-            ? html`<button class="home-text-btn" data-join ${launching ? 'disabled' : ''}>${icon('globe', 'icon-sm')} Join featured server ${icon('external', 'icon-sm')}</button>`
-            : html`<span>${selected.placeholder ? 'Fabric + Orbit Client' : ''}</span>`}
-        ${!selected.placeholder && html`<button class="home-text-btn" data-folder="${selected.id}" aria-label="Open instance folder" data-tip="Open folder">${icon('folder', 'icon-sm')}</button>`}
-      </div>`);
+    setHtml(playbar, html`
+      <button class="pick" data-switch aria-haspopup="menu" ${!known ? 'disabled' : ''}>
+        ${scene(selected, 88, 88, 'pick-art')}
+        <span class="pick-text"><small>Instance</small><b class="truncate">${known ? selected.name : 'Loading…'}</b></span>
+        ${icon('chevron-down', 'pick-chev')}
+      </button>
+      <span class="playbar-sep"></span>
+      <button class="pick" data-version aria-haspopup="menu" ${!known ? 'disabled' : ''}>
+        <span class="vpill">${shortVersion(selected.gameVersion)}</span>
+        <span class="pick-text"><small>Version</small><b>${loaderLabel(selected.loader)} ${selected.gameVersion}</b></span>
+        ${icon('chevron-down', 'pick-chev')}
+      </button>
+      ${running
+        ? html`<button class="play-btn is-stop" data-stop="${selected.id}">${icon('square', 'icon-fill')} Stop</button>`
+        : !availability.canLaunch
+          ? html`<button class="play-btn" data-retry-data ${store.state.refreshingData || !availability.unavailable ? 'disabled' : ''}>${availability.unavailable ? html`${icon('refresh')} Retry` : html`${spinner()} Loading`}</button>`
+          : html`<button class="play-btn" data-launch ${launching ? 'disabled' : ''}>${launching ? spinner() : icon('play', 'icon-fill')}${launching ? 'Starting' : needsInstall ? 'Install' : 'Play'}</button>`}`);
 
-    const scroll = libraryEl.querySelector('.home-instance-list')?.scrollTop ?? 0;
-    setHtml(libraryEl, html`
-      <div class="home-library-head"><h2 id="home-library-heading">Your instances <span>${knownInstances ? store.state.instances.length : '-'}</span></h2><button class="home-round-btn" data-new aria-label="Create new instance" data-tip="New instance" ${!availability.canLaunch ? 'disabled' : ''}>${icon('plus')}</button></div>
-      <div class="home-instance-list" aria-label="Choose an instance">
-        ${!knownInstances ? html`<div class="home-library-state"><strong>${availability.instances === 'unavailable' ? 'Instances unavailable' : 'Loading your instances…'}</strong>${availability.instances === 'loading' && html`<div class="instance-loading-rows" aria-hidden="true">${[0,1,2].map(() => html`<span></span>`)}</div>`}${availability.instances === 'unavailable' && html`<button class="home-text-btn" data-retry-data ${store.state.refreshingData ? 'disabled' : ''}>${icon('refresh', 'icon-sm')} ${store.state.refreshingData ? 'Reconnecting…' : 'Retry connection'}</button>`}</div>` : list.map((item) => html`<button class="home-instance-row ${item.id === selected.id ? 'is-selected' : ''}" data-select="${item.id}" aria-pressed="${item.id === selected.id}">
-          ${instanceArtwork(item, 38)}
-          <span class="grow"><b class="truncate">${item.name}</b><small>${item.gameVersion}<span class="meta-dot">·</span>${item.placeholder ? 'Get started' : loaderLabel(item.loader)}</small></span>
-          ${store.state.running.has(item.id) ? html`<span class="instance-live-dot" aria-label="Running"></span>` : item.id === selected.id ? html`<span class="instance-selected-mark">${icon('check', 'icon-sm')}</span>` : icon('chevron-right', 'icon-sm')}
+    const left = shelf.querySelector('.lobby-shelf')?.scrollLeft ?? 0;
+    const list = instances();
+    setHtml(shelf, html`
+      <h3 class="lobby-rowh">Jump back in <span>${known ? list.length : ''}</span></h3>
+      <div class="lobby-shelf" data-scroll-x>
+        ${list.map((item) => html`<button class="lobby-tile ${item.id === selected.id ? 'is-selected' : ''}" data-select="${item.id}" aria-pressed="${item.id === selected.id}">
+          <span class="lobby-art">${scene(item, 300, 180)}
+            ${store.state.running.has(item.id) ? html`<span class="lobby-badge lg">${icon('play', 'icon-fill')} Playing</span>`
+              : item.id === selected.id && html`<span class="lobby-badge lg">${icon('check')} Selected</span>`}
+          </span>
+          <b class="truncate">${item.name}</b>
+          <small>${loaderLabel(item.loader)} ${item.gameVersion}${item.placeholder ? ' · not installed' : item.modCount ? ` · ${item.modCount} ${item.modCount === 1 ? 'mod' : 'mods'}` : ''}${item.lastPlayed ? ` · played ${relativeTime(item.lastPlayed)}` : ''}</small>
         </button>`)}
-      </div>
-      ${knownInstances && !store.state.instances.length && html`<div class="home-library-state home-library-empty"><strong>No installed instances yet</strong><p>Install Orbit Client to get started, or create your own Minecraft setup.</p><button class="home-text-btn" data-new ${!availability.canLaunch ? 'disabled' : ''}>${icon('plus', 'icon-sm')} Create new instance</button></div>`}
-      <a class="home-library-link" href="#/library">Open library ${icon('arrow-right', 'icon-sm')}</a>`);
-    libraryEl.querySelector('.home-instance-list').scrollTop = scroll;
-    const account = activeAccount();
-    setHtml(root.querySelector('[data-welcome]'), html`${icon('sun')} ${account ? `Welcome back, ${account.username}.` : 'Welcome to Orbit.'}`);
+      </div>`);
+    shelf.querySelector('.lobby-shelf').scrollLeft = left;
+    paintScenes(root, byId);
+    drawCustomize(selected);
   }
 
-  const launchSelected = (quickPlay) => {
+  // ---------- the selected instance, in place ----------
+  let customizedId = null;
+  let disposeInstance = () => {};
+  function drawCustomize(selected) {
+    if (customizedId === selected.id) return;
+    customizedId = selected.id;
+    disposeInstance();
+    disposeInstance = () => {};
+    if (selected.placeholder) {
+      setHtml(customize, html`<div class="lobby-solid lobby-placeholder">
+        ${scene(selected, 128, 128, 'lobby-ph-art')}
+        <div><h2 class="lobby-h">Orbit Client</h2><p>Install it to change its mods, worlds and settings here.</p></div>
+        <button class="play-btn is-small" data-launch>${icon('download')} Install</button>
+      </div>`);
+      paintScenes(customize, byId);
+      return;
+    }
+    customize.replaceChildren();
+    const holder = document.createElement('div');
+    holder.className = 'lobby-instance';
+    customize.append(holder);
+    const token = selected.id;
+    import('./instance.js').then(async (page) => {
+      if (customizedId !== token || !root.isConnected) return;
+      const cleanup = await page.render(holder, { id: token, embedded: true });
+      if (customizedId !== token || !root.isConnected) return void cleanup?.();
+      disposeInstance = typeof cleanup === 'function' ? cleanup : () => {};
+    });
+  }
+
+  // ---------- scrolling: the lobby slides up and the world blurs away ----------
+  const setHeight = () => document.documentElement.style.setProperty('--lobby-h', `${view.clientHeight}px`);
+  const onScroll = () => {
+    const p = Math.min(1, view.scrollTop / Math.max(1, view.clientHeight));
+    document.documentElement.style.setProperty('--lobby-p', p.toFixed(3));
+  };
+  const resize = new ResizeObserver(() => { setHeight(); onScroll(); });
+  resize.observe(view);
+  view.addEventListener('scroll', onScroll, { passive: true });
+  setHeight();
+  onScroll();
+
+  const launchSelected = () => {
     const selected = selectedInstance();
-    return selected.tags?.includes('orbit-client') ? playOrbitClient(quickPlay) : launchInstance(selected.id, quickPlay);
+    return selected.tags?.includes('orbit-client') ? playOrbitClient() : launchInstance(selected.id);
+  };
+
+  const versionMenu = (anchor) => {
+    const selected = selectedInstance();
+    const versions = new Map();
+    for (const item of instances()) {
+      const key = `${item.loader}|${item.gameVersion}`;
+      if (!versions.has(key)) versions.set(key, item);
+    }
+    showMenu(anchor, [
+      { header: 'Play a version' },
+      ...[...versions.values()].map((item) => ({
+        label: `${loaderLabel(item.loader)} ${item.gameVersion}`,
+        trail: item.loader === selected.loader && item.gameVersion === selected.gameVersion ? 'Selected' : item.name,
+        onSelect: () => select(item.id),
+      })),
+      { separator: true },
+      { label: 'Another version', icon: 'plus', onSelect: () => openNewInstanceDialog() },
+    ], { placement: 'above' });
   };
 
   const onClick = (event) => {
@@ -141,46 +247,94 @@ export function render(root) {
     if (target.closest('[data-retry-data]')) return refreshLauncherData();
     const go = target.closest('[data-go]');
     if (go) return navigate(go.dataset.go);
+    const to = target.closest('[data-to]');
+    if (to) return root.querySelector(`[data-sec="${to.dataset.to}"]`)?.scrollIntoView({ behavior: 'smooth' });
     if (target.closest('[data-new]')) return openNewInstanceDialog();
-    const row = target.closest('[data-select]');
-    if (row) return select(row.dataset.select);
+    if (target.closest('[data-import]')) return showMenu(target.closest('[data-import]'), [
+      { label: 'From another launcher', icon: 'folder-input', onSelect: async () => (await import('../dialogs/import-launcher.js')).openImportLauncherDialog() },
+      { label: 'Modpack file', icon: 'archive', onSelect: async () => (await import('../dialogs/import-modpack.js')).openImportModpackDialog() },
+    ], { placement: 'above' });
+    const tile = target.closest('[data-select]');
+    if (tile) return select(tile.dataset.select);
     const switcher = target.closest('[data-switch]');
     if (switcher) return showMenu(switcher, [
       { header: 'Choose an instance' },
-      ...instances().map((item) => ({ label: item.name, trail: item.id === selectedInstance().id ? 'Selected' : item.gameVersion, onSelect: () => select(item.id) })),
-      { separator: true }, { label: 'New instance', icon: 'plus', onSelect: openNewInstanceDialog },
-    ], { align: 'end' });
-    if (target.closest('[data-launch], [data-launch-another]')) return launchSelected();
-    if (target.closest('[data-join]')) return launchSelected({ type: 'multiplayer', address: featuredServer() });
+      ...instances().map((item) => ({ label: item.name, trail: item.id === selectedInstance().id ? 'Selected' : `${loaderLabel(item.loader)} ${item.gameVersion}`, onSelect: () => select(item.id) })),
+      { separator: true }, { label: 'New instance', icon: 'plus', onSelect: () => openNewInstanceDialog() },
+    ], { placement: 'above' });
+    const version = target.closest('[data-version]');
+    if (version) return versionMenu(version);
+    if (target.closest('[data-launch]')) return launchSelected();
     const stop = target.closest('[data-stop]');
     if (stop) return stopInstance(stop.dataset.stop, selectedInstance().name);
-    const folder = target.closest('[data-folder]');
-    if (folder) return revealInstanceFolder(folder.dataset.folder);
+  };
+
+  const onDblClick = (event) => {
+    const tile = event.target.closest('[data-select]');
+    if (tile) { select(tile.dataset.select); launchSelected(); }
   };
 
   const onContextMenu = (event) => {
-    const row = event.target.closest('[data-select]');
-    const item = row && store.state.instances.find((instance) => instance.id === row.dataset.select);
+    const tile = event.target.closest('[data-select]');
+    const item = tile && store.state.instances.find((instance) => instance.id === tile.dataset.select);
     if (!item) return;
     event.preventDefault();
-    showMenu(row, [
+    showMenu(tile, [
       { header: item.name },
-      { label: 'Select instance', icon: 'check', onSelect: () => select(item.id) },
-      { label: 'Play Minecraft', icon: 'play', onSelect: () => launchInstance(item.id) },
-      { label: 'Manage instance', icon: 'settings', onSelect: () => navigate(`/instance/${item.id}`) },
+      { label: 'Play', icon: 'play', onSelect: () => launchInstance(item.id) },
       { label: 'Open folder', icon: 'folder', onSelect: () => revealInstanceFolder(item.id) },
-      { header: item.lastPlayed ? `Last played ${relativeTime(item.lastPlayed)}` : 'Not played yet' },
+      { label: 'Open full page', icon: 'external', onSelect: () => navigate(`/instance/${item.id}`) },
     ]);
   };
 
+  // Mouse wheel over a shelf scrolls it sideways only while it can still move that way.
+  const onWheel = (event) => {
+    const row = event.target.closest('[data-scroll-x]');
+    if (!row || Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.shiftKey) return;
+    row.scrollLeft += event.deltaY;
+    event.preventDefault();
+  };
+
+  const onFriendsClick = (event) => {
+    const t = event.target;
+    const go = t.closest('[data-go]');
+    if (go) return navigate(go.dataset.go);
+    const call = t.closest('[data-call]');
+    const friend = (uuid) => store.state.social.friends.find((f) => f.uuid === uuid);
+    if (call && friend(call.dataset.call)) return callFriend(friend(call.dataset.call));
+    const chat = t.closest('[data-chat]');
+    if (chat) return navigate(`/friends?chat=${encodeURIComponent(chat.dataset.chat)}`);
+  };
+  const onFriendsInput = (event) => {
+    if (!event.target.matches('[data-filter]')) return;
+    filter = event.target.value.trim().toLowerCase();
+    drawFriends();
+  };
+
   root.addEventListener('click', onClick);
+  root.addEventListener('dblclick', onDblClick);
   root.addEventListener('contextmenu', onContextMenu);
+  root.addEventListener('wheel', onWheel, { passive: false });
+  friendsEl.addEventListener('click', onFriendsClick);
+  friendsEl.addEventListener('input', onFriendsInput);
   draw();
+  drawFriends();
   const off = store.on(['instances', 'instancesLoaded', 'loadErrors', 'refreshingData', 'accounts', 'running', 'runningCounts', 'launching', 'settings', 'orbitInstalling'], draw);
+  const offFriends = store.on(['social', 'unread', 'party', 'accounts'], drawFriends);
   return () => {
-    disposeSide();
     off();
+    offFriends();
+    disposeAdvent();
+    disposeSettings();
+    disposeInstance();
+    resize.disconnect();
+    view.removeEventListener('scroll', onScroll);
+    friendsEl.remove();
+    document.documentElement.classList.remove('is-lobby');
+    document.documentElement.style.removeProperty('--lobby-p');
     root.removeEventListener('click', onClick);
+    root.removeEventListener('dblclick', onDblClick);
     root.removeEventListener('contextmenu', onContextMenu);
+    root.removeEventListener('wheel', onWheel);
   };
 }

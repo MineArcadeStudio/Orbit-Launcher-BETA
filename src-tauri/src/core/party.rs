@@ -2,7 +2,8 @@
 //!
 //! The webview records and plays the audio and does the Opus encoding with WebCodecs; this side only seals
 //! each 20 ms frame with AES-256-GCM, sends it to the relay over UDP, and opens what the relay passes on
-//! from the rest of the party (emitted to the webview as `party-voice`). The packet format is Party Chat's
+//! from the rest of the party (emitted to the front end as `party-voice`, through the [`Host`]: the webview,
+//! or the native app). The packet format is Party Chat's
 //! server's (orbit-party-server `PartyChat`, and Orbit Client's `VoiceLink`):
 //!
 //! ```text
@@ -22,12 +23,12 @@ use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, KeyInit, OsRng, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::error::{LauncherError, Result};
+use crate::state::Host;
 
 const KEEPALIVE: Duration = Duration::from_secs(2);
 
@@ -98,7 +99,7 @@ pub struct PartyVoice {
 }
 
 impl PartyVoice {
-    pub async fn start(&self, app: AppHandle, host: &str, port: u16, slot: u32, key: &[u8]) -> Result<()> {
+    pub async fn start(&self, app: Host, host: &str, port: u16, slot: u32, key: &[u8]) -> Result<()> {
         self.stop().await;
         if key.len() != 32 {
             return Err(LauncherError::msg("Bad voice key"));
@@ -150,7 +151,7 @@ impl PartyVoice {
                         continue;
                     }
                     let frame = VoiceFrame { slot: speaker, seq: u16::from_be_bytes([plain[1], plain[2]]), data: plain[3..].to_vec() };
-                    let _ = app.emit("party-voice", frame);
+                    app.emit("party-voice", frame);
                 }
             })
         };

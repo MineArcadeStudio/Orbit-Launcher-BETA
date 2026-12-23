@@ -12,6 +12,69 @@ use crate::core::launch::{GameEvent, GameEventSink};
 use crate::core::paths::AppPaths;
 use crate::error::Result;
 
+/// What the launcher runs inside: the Tauri app, or a native front end that brings its own
+/// event channel and owns the state itself. Commands that report progress or watch a game
+/// take one of these, so the same launch chain serves both.
+#[derive(Clone)]
+pub enum Host {
+    Tauri(tauri::AppHandle),
+    Native {
+        /// Gets every event the Tauri app would emit, by the same name and with the same payload.
+        emit: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>,
+        state: Arc<AppState>,
+    },
+}
+
+impl Host {
+    /// Send an event to the front end. Best effort, like `app.emit`: a payload that can't be
+    /// serialised is dropped.
+    pub fn emit<T: serde::Serialize>(&self, event: &str, payload: T) {
+        // Tauri wants a `Clone` payload; as a `Value` any payload is, and the JSON the web UI
+        // gets is the same.
+        let Ok(value) = serde_json::to_value(payload) else { return };
+        match self {
+            Host::Tauri(app) => {
+                use tauri::Emitter;
+                let _ = app.emit(event, value);
+            }
+            Host::Native { emit, .. } => emit(event, value),
+        }
+    }
+
+    /// Run f with the AppState (Tauri: app.state::<AppState>(); Native: the Arc).
+    pub fn with_state<R>(&self, f: impl FnOnce(&AppState) -> R) -> R {
+        match self {
+            Host::Tauri(app) => {
+                use tauri::Manager;
+                f(&app.state::<AppState>())
+            }
+            Host::Native { state, .. } => f(state),
+        }
+    }
+
+    /// Await `f` with the AppState. For work that outlives the call that started it (a game
+    /// exiting, orphaned games), where only the host is still around.
+    async fn with_state_async<F>(&self, f: F)
+    where
+        F: for<'a> FnOnce(&'a AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>,
+    {
+        match self {
+            Host::Tauri(app) => {
+                use tauri::Manager;
+                let state = app.state::<AppState>();
+                f(&state).await
+            }
+            Host::Native { state, .. } => f(state).await,
+        }
+    }
+}
+
+impl From<&tauri::AppHandle> for Host {
+    fn from(app: &tauri::AppHandle) -> Self {
+        Host::Tauri(app.clone())
+    }
+}
+
 /// One running game.
 pub struct GameSession {
     pub instance_id: String,
@@ -130,16 +193,21 @@ impl AppState {
     /// Add the play time of games a previous launcher run started but never saw exit
     /// (see [`crate::core::launch::RunningGame`]). One still running is checked again every
     /// 30 seconds until it's gone; the time is only credited then.
-    pub fn adopt_orphaned_games(&self, app: &tauri::AppHandle) {
+    pub fn adopt_orphaned_games(&self, host: &Host) {
         use crate::core::launch;
-        let mut orphans = launch::load_running(&self.paths);
+        let orphans = launch::load_running(&self.paths);
         if orphans.is_empty() {
             return;
         }
-        let app = app.clone();
+        let host = host.clone();
         tauri::async_runtime::spawn(async move {
-            use tauri::Manager;
-            let state = app.state::<AppState>();
+            host.with_state_async(move |state| Box::pin(Self::adopt(state, orphans))).await;
+        });
+    }
+
+    async fn adopt(state: &AppState, mut orphans: Vec<crate::core::launch::RunningGame>) {
+        use crate::core::launch;
+        {
             loop {
                 let mut still_running = Vec::new();
                 for game in orphans {
@@ -165,15 +233,14 @@ impl AppState {
                 orphans = still_running;
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
-        });
+        }
     }
 
     /// A progress sink that forwards snapshots to the frontend.
-    pub fn sink(&self, app: &tauri::AppHandle) -> ProgressSink {
-        use tauri::Emitter;
-        let app = app.clone();
+    pub fn sink(&self, host: &Host) -> ProgressSink {
+        let host = host.clone();
         Arc::new(move |progress| {
-            let _ = app.emit("download://progress", progress);
+            host.emit("download://progress", progress);
         })
     }
 
@@ -183,15 +250,12 @@ impl AppState {
     /// which is what the in-app console listens to. On exit the game's session is
     /// dropped and its length added to the instance's play time (and saved) first, so
     /// the UI's refresh on `game://exit` already shows both.
-    pub fn game_sink(&self, app: &tauri::AppHandle) -> GameEventSink {
-        use tauri::Emitter;
-        let app = app.clone();
+    pub fn game_sink(&self, host: &Host) -> GameEventSink {
+        let host = host.clone();
         Arc::new(move |event| match event {
             GameEvent::Output(output) => {
-                {
-                    use tauri::Manager;
-                    // Discord follows the game: where the log says the player went.
-                    let state = app.state::<AppState>();
+                // Discord follows the game: where the log says the player went.
+                host.with_state(|state| {
                     state.presence.game_log(&output.instance_id, &output.line);
                     if let Some(address) = crate::core::discord::raw_address_from_log(&output.line) {
                         if let Ok(mut servers) = state.game_servers.lock() {
@@ -201,50 +265,54 @@ impl AppState {
                             };
                         }
                     }
-                }
-                let _ = app.emit("game://output", output);
+                });
+                host.emit("game://output", output);
             }
             GameEvent::Exit(exit) => {
-                let app = app.clone();
+                let host = host.clone();
                 tauri::async_runtime::spawn(async move {
-                    use tauri::Manager;
-                    let state = app.state::<AppState>();
-                    {
-                        let mut sessions = state.sessions.lock().await;
-                        sessions.remove(&exit.session);
-                        if !sessions.values().any(|game| game.instance_id == exit.instance_id) {
-                            state.presence.game_stopped(&exit.instance_id);
-                            if let Ok(mut servers) = state.game_servers.lock() {
-                                servers.remove(&exit.instance_id);
-                            }
-                        }
-                    }
-                    // Game settings sync: what the player changed in this game becomes the shared settings.
-                    // Not while another copy of the instance still runs (that one will close later).
-                    if state.settings.read().await.sync_game_options && !state.is_running(&exit.instance_id).await {
-                        let instance = state.instances.read().await.get(&exit.instance_id).ok().cloned();
-                        if let Some(instance) = instance.filter(|i| i.settings.sync_options) {
-                            let game_dir = crate::core::instance::game_dir(&state.paths, &instance);
-                            if let Err(error) =
-                                crate::core::options_sync::collect(&state.paths, &game_dir, &instance.game_version, &instance.name)
-                            {
-                                log::warn!("settings sync: couldn't save {}'s settings: {error}", instance.id);
-                            }
-                        }
-                    }
-                    {
-                        let mut store = state.instances.write().await;
-                        if let Ok(instance) = store.get_mut(&exit.instance_id) {
-                            instance.play_time_secs = instance.play_time_secs.saturating_add(exit.play_secs);
-                            instance.last_played = Some(chrono::Utc::now().to_rfc3339());
-                            if let Err(error) = store.persist(&state.paths, &exit.instance_id) {
-                                log::warn!("couldn't save play time for {}: {error}", exit.instance_id);
-                            }
-                        }
-                    }
-                    let _ = app.emit("game://exit", exit);
+                    let finished = exit.clone();
+                    host.with_state_async(move |state| Box::pin(Self::game_exited(state, finished))).await;
+                    host.emit("game://exit", exit);
                 });
             }
         })
+    }
+
+    /// A game's process is gone: drop its session and save what it changed, before the UI hears of it.
+    async fn game_exited(state: &AppState, exit: crate::core::launch::GameExit) {
+        {
+            let mut sessions = state.sessions.lock().await;
+            sessions.remove(&exit.session);
+            if !sessions.values().any(|game| game.instance_id == exit.instance_id) {
+                state.presence.game_stopped(&exit.instance_id);
+                if let Ok(mut servers) = state.game_servers.lock() {
+                    servers.remove(&exit.instance_id);
+                }
+            }
+        }
+        // Game settings sync: what the player changed in this game becomes the shared settings.
+        // Not while another copy of the instance still runs (that one will close later).
+        if state.settings.read().await.sync_game_options && !state.is_running(&exit.instance_id).await {
+            let instance = state.instances.read().await.get(&exit.instance_id).ok().cloned();
+            if let Some(instance) = instance.filter(|i| i.settings.sync_options) {
+                let game_dir = crate::core::instance::game_dir(&state.paths, &instance);
+                if let Err(error) =
+                    crate::core::options_sync::collect(&state.paths, &game_dir, &instance.game_version, &instance.name)
+                {
+                    log::warn!("settings sync: couldn't save {}'s settings: {error}", instance.id);
+                }
+            }
+        }
+        {
+            let mut store = state.instances.write().await;
+            if let Ok(instance) = store.get_mut(&exit.instance_id) {
+                instance.play_time_secs = instance.play_time_secs.saturating_add(exit.play_secs);
+                instance.last_played = Some(chrono::Utc::now().to_rfc3339());
+                if let Err(error) = store.persist(&state.paths, &exit.instance_id) {
+                    log::warn!("couldn't save play time for {}: {error}", exit.instance_id);
+                }
+            }
+        }
     }
 }

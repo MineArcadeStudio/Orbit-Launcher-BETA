@@ -69,23 +69,7 @@ async fn current_skin(state: &AppState, account: &Account) -> SkinView {
 
 #[tauri::command]
 pub async fn skin_current(state: State<'_, AppState>) -> Result<SkinCurrentResponse> {
-    let signed_in = {
-        let store = state.accounts.read().await;
-        store.active_account().is_some()
-    };
-    if !signed_in {
-        return Ok(SkinCurrentResponse {
-            account: None,
-            skin: SkinView::default(),
-        });
-    }
-
-    let account = active_account(&state).await?;
-    let skin = current_skin(&state, &account).await;
-    Ok(SkinCurrentResponse {
-        account: Some(public_of(&account)),
-        skin,
-    })
+    skin_current_with(&state).await
 }
 
 #[tauri::command]
@@ -94,37 +78,38 @@ pub async fn skin_upload(
     path: String,
     variant: SkinVariant,
 ) -> Result<SkinCurrentResponse> {
-    let account = active_account(&state).await.map_err(|_| {
-        LauncherError::Auth("Sign in with a Microsoft account to change your skin.".into())
-    })?;
-    // Validated (PNG + 64×64 / 64×32) and uploaded by the core module; a bad
-    // file fails here with a message that says what was wrong with it.
-    let uploaded =
-        skin::upload(&state.http, &account.access_token, Path::new(&path), variant).await?;
+    skin_upload_with(&state, &path, variant).await
+}
 
-    // Persist, so the menu avatar shows the new skin even if the profile
-    // endpoint is slow or unreachable the next time it is asked.
+/// [`skin_current`] without Tauri.
+pub async fn skin_current_with(state: &AppState) -> Result<SkinCurrentResponse> {
+    let signed_in = state.accounts.read().await.active_account().is_some();
+    if !signed_in {
+        return Ok(SkinCurrentResponse { account: None, skin: SkinView::default() });
+    }
+    let account = active_account(state).await?;
+    let skin = current_skin(state, &account).await;
+    Ok(SkinCurrentResponse { account: Some(public_of(&account)), skin })
+}
+
+/// [`skin_upload`] without Tauri.
+pub async fn skin_upload_with(state: &AppState, path: &str, variant: SkinVariant) -> Result<SkinCurrentResponse> {
+    let account = active_account(state)
+        .await
+        .map_err(|_| LauncherError::Auth("Sign in with a Microsoft account to change your skin.".into()))?;
+    let uploaded = skin::upload(&state.http, &account.access_token, Path::new(path), variant).await?;
     let saved = {
         let mut store = state.accounts.write().await;
         if let Some(entry) = store.accounts.iter_mut().find(|a| a.uuid == account.uuid) {
             entry.skin_url = match uploaded {
                 Some(url) => Some(url),
-                // Mojang did not hand back a URL: keep the old one but bust
-                // its cache so the change is visible on the next read.
-                None => entry
-                    .skin_url
-                    .clone()
-                    .map(|url| skin::skin_preview_url(&url)),
+                None => entry.skin_url.clone().map(|url| skin::skin_preview_url(&url)),
             };
         }
         store.save(&state.paths)?;
         store.active_account().cloned()
     };
-
     let account = saved.unwrap_or(account);
-    let skin = current_skin(&state, &account).await;
-    Ok(SkinCurrentResponse {
-        account: Some(public_of(&account)),
-        skin,
-    })
+    let skin = current_skin(state, &account).await;
+    Ok(SkinCurrentResponse { account: Some(public_of(&account)), skin })
 }

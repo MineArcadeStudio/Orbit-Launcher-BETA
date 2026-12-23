@@ -18,31 +18,32 @@ pub async fn options_sync_status(state: State<'_, AppState>) -> Result<Vec<crate
 /// kind of version). Fails when the instance has no settings yet (never started).
 #[tauri::command]
 pub async fn options_sync_seed(state: State<'_, AppState>, id: String) -> Result<()> {
-    let instance = state.instances.read().await.get(&id)?.clone();
-    let game_dir = crate::core::instance::game_dir(&state.paths, &instance);
-    match crate::core::options_sync::seed_from(&state.paths, &game_dir, &instance.game_version, &instance.name) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(crate::error::LauncherError::msg(format!(
-            "{} has no game settings yet. Play it once first, or pick another instance.",
-            instance.name
-        ))),
-        Err(error) => Err(crate::error::LauncherError::msg(format!("Couldn't save the shared settings: {error}"))),
-    }
+    options_sync_seed_with(&state, &id).await
 }
 
 /// Game settings sync: forget the shared settings (every instance keeps its own).
 #[tauri::command]
 pub async fn options_sync_clear(state: State<'_, AppState>) -> Result<()> {
-    crate::core::options_sync::clear(&state.paths).map_err(|e| crate::error::LauncherError::msg(format!("Couldn't clear the shared settings: {e}")))
+    options_sync_clear_with(&state)
 }
 
 #[tauri::command]
 pub async fn settings_get(state: State<'_, AppState>) -> Result<Settings> {
-    Ok(state.settings.read().await.clone())
+    Ok(settings_get_with(&state).await)
+}
+
+/// [`settings_get`] without Tauri.
+pub async fn settings_get_with(state: &AppState) -> Settings {
+    state.settings.read().await.clone()
 }
 
 #[tauri::command]
 pub async fn settings_save(state: State<'_, AppState>, settings: Settings) -> Result<Settings> {
+    settings_save_with(&state, settings).await
+}
+
+/// [`settings_save`] without Tauri.
+pub async fn settings_save_with(state: &AppState, settings: Settings) -> Result<Settings> {
     {
         let mut current = state.settings.write().await;
         *current = settings.clone();
@@ -87,8 +88,13 @@ pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo> {
 /// would run an `.exe`, `.bat` or `.lnk`. Only the launcher's data folder and the
 /// instances' game folders (which may be set elsewhere) can be shown.
 #[tauri::command]
-pub async fn system_reveal(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<()> {
-    use tauri_plugin_opener::OpenerExt;
+pub async fn system_reveal(_app: AppHandle, state: State<'_, AppState>, path: String) -> Result<()> {
+    system_reveal_with(&state, path).await
+}
+
+/// [`system_reveal`] without Tauri. The opener plugin's methods are its free functions on the
+/// desktop, so this needs no app handle.
+pub async fn system_reveal_with(state: &AppState, path: String) -> Result<()> {
     let target = std::path::PathBuf::from(&path);
     let mut roots = vec![state.paths.root.clone()];
     roots.extend(
@@ -109,11 +115,10 @@ pub async fn system_reveal(app: AppHandle, state: State<'_, AppState>, path: Str
             "Only the launcher's own folders can be opened.",
         ));
     }
-    let opener = app.opener();
     let shown = if target.is_dir() {
-        opener.open_path(path, None::<&str>)
+        tauri_plugin_opener::open_path(path, None::<&str>)
     } else {
-        opener.reveal_item_in_dir(&target)
+        tauri_plugin_opener::reveal_item_in_dir(&target)
     };
     shown.map_err(|e| crate::error::LauncherError::msg(e.to_string()))?;
     Ok(())
@@ -185,6 +190,93 @@ pub async fn report_collect(app: AppHandle, state: State<'_, AppState>, id: Opti
     log::info!("report: saved {} ({} files)", target.display(), files.len());
     // Only this file, which the launcher just made, so the usual folder check isn't needed.
     if let Err(error) = app.opener().reveal_item_in_dir(&target) {
+        log::warn!("report: couldn't show it in the file manager: {error}");
+    }
+    Ok(LogReport { path: target.to_string_lossy().to_string(), files })
+}
+
+// ---------------------------------------------------------------------------
+// Without Tauri (the native app)
+// ---------------------------------------------------------------------------
+
+/// [`options_sync_status`] without Tauri.
+pub fn options_sync_status_with(state: &AppState) -> Vec<crate::core::options_sync::PoolStatus> {
+    crate::core::options_sync::status(&state.paths)
+}
+
+/// [`options_sync_seed`] without Tauri.
+pub async fn options_sync_seed_with(state: &AppState, id: &str) -> Result<()> {
+    let instance = state.instances.read().await.get(id)?.clone();
+    let game_dir = crate::core::instance::game_dir(&state.paths, &instance);
+    match crate::core::options_sync::seed_from(&state.paths, &game_dir, &instance.game_version, &instance.name) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(crate::error::LauncherError::msg(format!(
+            "{} has no game settings yet. Play it once first, or pick another instance.",
+            instance.name
+        ))),
+        Err(error) => Err(crate::error::LauncherError::msg(format!("Couldn't save the shared settings: {error}"))),
+    }
+}
+
+/// [`options_sync_clear`] without Tauri.
+pub fn options_sync_clear_with(state: &AppState) -> Result<()> {
+    crate::core::options_sync::clear(&state.paths).map_err(|e| crate::error::LauncherError::msg(format!("Couldn't clear the shared settings: {e}")))
+}
+
+/// [`app_info`] without Tauri.
+pub async fn app_info_with(state: &AppState) -> AppInfo {
+    AppInfo {
+        name: "Orbit Launcher".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        os: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
+        data_dir: state.paths.root.to_string_lossy().to_string(),
+        instances_dir: state.paths.instances_dir().to_string_lossy().to_string(),
+        java_dir: state.paths.java_dir().to_string_lossy().to_string(),
+        cache_dir: state.paths.cache_dir().to_string_lossy().to_string(),
+        modrinth_api_url: state.modrinth_base().await,
+    }
+}
+
+/// [`system_open_url`] without Tauri: http(s) links only, opened in the default browser.
+pub fn open_url_with(url: &str) -> Result<()> {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(crate::error::LauncherError::msg("Only http:// and https:// URLs are allowed."));
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| crate::error::LauncherError::msg(e.to_string()))
+}
+
+/// [`report_collect`] without Tauri.
+pub async fn report_collect_with(state: &AppState, id: Option<String>) -> Result<LogReport> {
+    let instance = match id.as_deref() {
+        Some(id) => Some(state.instances.read().await.get(id)?.clone()),
+        None => None,
+    };
+    let beta_tester = state.settings.read().await.beta_tester;
+    let label = instance
+        .as_ref()
+        .map(|i| crate::core::instance::folder_name(&i.name))
+        .unwrap_or_else(|| "launcher".into());
+    let name = format!("Orbit logs {label} {}.zip", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+    let folder = dirs::download_dir()
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(|| state.paths.root.join("reports"));
+    let target = folder.join(name);
+    let paths = state.paths.clone();
+    let path = target.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let input = crate::core::report::ReportInput {
+            launcher_version: env!("CARGO_PKG_VERSION"),
+            beta_tester,
+            instance: instance.as_ref(),
+        };
+        crate::core::report::build(&paths, &input, &path)
+    })
+    .await
+    .map_err(|e| crate::error::LauncherError::msg(e.to_string()))??;
+    log::info!("report: saved {} ({} files)", target.display(), files.len());
+    if let Err(error) = tauri_plugin_opener::reveal_item_in_dir(&target) {
         log::warn!("report: couldn't show it in the file manager: {error}");
     }
     Ok(LogReport { path: target.to_string_lossy().to_string(), files })

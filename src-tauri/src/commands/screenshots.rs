@@ -24,6 +24,11 @@ pub async fn screenshots_list(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ScreenshotsFile> {
+    screenshots_list_with(&state, id).await
+}
+
+/// [`screenshots_list`] without Tauri.
+pub async fn screenshots_list_with(state: &AppState, id: String) -> Result<ScreenshotsFile> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let game = game_dir(&state.paths, &instance);
     let path = screenshots::dir(&game);
@@ -42,6 +47,11 @@ pub async fn screenshot_delete(
     id: String,
     name: String,
 ) -> Result<ScreenshotsFile> {
+    screenshot_delete_with(&state, id, name).await
+}
+
+/// [`screenshot_delete`] without Tauri.
+pub async fn screenshot_delete_with(state: &AppState, id: String, name: String) -> Result<ScreenshotsFile> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let game = game_dir(&state.paths, &instance);
     let path = screenshots::dir(&game);

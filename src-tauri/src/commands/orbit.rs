@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, State};
 
-use crate::commands::instance::{instance_create, instance_install_loader, CreateInstanceArgs};
-use crate::commands::modrinth::modrinth_install;
+use crate::commands::instance::{instance_create_with, instance_install_loader_with, CreateInstanceArgs};
+use crate::commands::modrinth::modrinth_install_with;
 use crate::core::download::{download_many, get_json, DownloadSpec};
 use crate::core::instance::{game_dir, Instance, InstalledProject, LoaderKind};
 use crate::core::path_security::{destination_is_within, is_safe_filename};
 use crate::error::{LauncherError, Result};
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 /// Marks the managed instance.
 pub const TAG: &str = "orbit-client";
@@ -102,13 +102,19 @@ pub async fn orbit_client_status(state: State<'_, AppState>) -> Result<OrbitStat
 /// newest Orbit Client jar. Safe to run again at any time.
 #[tauri::command]
 pub async fn orbit_client_install(app: AppHandle, state: State<'_, AppState>) -> Result<Instance> {
+    let host = Host::from(&app);
+    orbit_client_install_with(&host, &state).await
+}
+
+/// [`orbit_client_install`] for any host.
+pub async fn orbit_client_install_with(host: &Host, state: &AppState) -> Result<Instance> {
     let existing = state.instances.read().await.instances.iter().find(|i| is_orbit(i)).map(|i| i.id.clone());
     let id = match existing {
         Some(id) => id,
         None => {
-            let created = instance_create(
-                app.clone(),
-                state.clone(),
+            let created = instance_create_with(
+                host,
+                state,
                 CreateInstanceArgs {
                     name: "Orbit Client".into(),
                     game_version: GAME_VERSION.into(),
@@ -131,26 +137,26 @@ pub async fn orbit_client_install(app: AppHandle, state: State<'_, AppState>) ->
         }
     };
 
-    repair(&app, &state, &id).await?;
-    update_jar(&app, &state, &id).await?;
+    repair(host, state, &id).await?;
+    update_jar(host, state, &id).await?;
     Ok(state.instances.read().await.get(&id)?.clone())
 }
 
 /// A missing loader version would launch vanilla, and Orbit Client needs Fabric API: put back
 /// whatever an interrupted install left out. Does nothing (and needs no network) when both are there.
-async fn repair(app: &AppHandle, state: &State<'_, AppState>, id: &str) -> Result<()> {
+async fn repair(host: &Host, state: &AppState, id: &str) -> Result<()> {
     let instance = state.instances.read().await.get(id)?.clone();
     if instance.loader_version.is_none() {
-        instance_install_loader(app.clone(), state.clone(), id.to_string(), None, None).await?;
+        instance_install_loader_with(host, state, id.to_string(), None, None).await?;
     }
-    ensure_fabric_api(app, state, &instance).await
+    ensure_fabric_api(host, state, &instance).await
 }
 
 /// Install Fabric API unless the instance has it, tracked or as a loose jar (modpacks bring their own).
-async fn ensure_fabric_api(app: &AppHandle, state: &State<'_, AppState>, instance: &Instance) -> Result<()> {
+async fn ensure_fabric_api(host: &Host, state: &AppState, instance: &Instance) -> Result<()> {
     let tracked = instance.installed_projects.iter().any(|p| p.project_id == FABRIC_API);
     if !tracked && !has_mod_jar(&game_dir(&state.paths, instance).join("mods"), "fabric-api") {
-        modrinth_install(app.clone(), state.clone(), instance.id.clone(), FABRIC_API.into(), None).await?;
+        modrinth_install_with(host, state, instance.id.clone(), FABRIC_API.into(), None).await?;
     }
     Ok(())
 }
@@ -178,7 +184,7 @@ fn has_mod_jar(mods: &std::path::Path, prefix: &str) -> bool {
 /// Before any other instance launches: give it Orbit Client when it's a Fabric instance on a
 /// version Orbit Client has a jar for, the setting is on and the player didn't remove it there.
 /// Never stops the launch: offline or on an unsupported version it plays as it is.
-pub async fn prepare_other_launch(app: &AppHandle, state: &State<'_, AppState>, id: &str) {
+pub async fn prepare_other_launch(host: &Host, state: &AppState, id: &str) {
     if !state.settings.read().await.orbit_in_every_instance {
         return;
     }
@@ -205,9 +211,9 @@ pub async fn prepare_other_launch(app: &AppHandle, state: &State<'_, AppState>, 
         // older are the cosmetics-only client, which doesn't use Fabric API; there is none for
         // Legacy Fabric versions anyway.)
         if needs_fabric_api(&instance.game_version) {
-            ensure_fabric_api(app, state, &instance).await?;
+            ensure_fabric_api(host, state, &instance).await?;
         }
-        update_jar_from(app, state, id, &release).await.map(|_| ())
+        update_jar_from(host, state, id, &release).await.map(|_| ())
     }
     .await;
     if let Err(error) = result {
@@ -243,9 +249,9 @@ fn newer_tag(a: &str, b: &str) -> bool {
 }
 
 /// Before a launch: repair the instance, then the newest jar if GitHub can be reached, else the one already there.
-pub async fn prepare_launch(app: &AppHandle, state: &State<'_, AppState>, id: &str) -> Result<()> {
-    repair(app, state, id).await?;
-    if let Err(error) = update_jar(app, state, id).await {
+pub async fn prepare_launch(host: &Host, state: &AppState, id: &str) -> Result<()> {
+    repair(host, state, id).await?;
+    if let Err(error) = update_jar(host, state, id).await {
         let instance = state.instances.read().await.get(id)?.clone();
         if installed_version(&instance).is_none() {
             return Err(error);
@@ -283,6 +289,7 @@ fn due_for_update(instance: &Instance, mods: &std::path::Path, release: &Release
 /// Fails only when GitHub can't be asked; needs no network when no instance has the mod.
 #[tauri::command]
 pub async fn orbit_client_update_all(app: AppHandle, state: State<'_, AppState>) -> Result<Option<OrbitUpdates>> {
+    let host = Host::from(&app);
     let tracked: Vec<Instance> =
         state.instances.read().await.instances.iter().filter(|i| installed_version(i).is_some()).cloned().collect();
     if tracked.is_empty() {
@@ -295,7 +302,7 @@ pub async fn orbit_client_update_all(app: AppHandle, state: State<'_, AppState>)
         if !due_for_update(&instance, &mods, &release) || state.is_running(&instance.id).await {
             continue;
         }
-        match update_jar_from(&app, &state, &instance.id, &release).await {
+        match update_jar_from(&host, &state, &instance.id, &release).await {
             Ok(Some(_)) => updates.updated.push(instance.name.clone()),
             Ok(None) => {}
             Err(error) => {
@@ -312,12 +319,12 @@ static UPDATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Download the newest Orbit Client jar if it isn't the one installed. Returns
 /// the new version, or `None` when it was already current.
-pub async fn update_jar(app: &AppHandle, state: &AppState, id: &str) -> Result<Option<String>> {
+pub async fn update_jar(host: &Host, state: &AppState, id: &str) -> Result<Option<String>> {
     let release = latest_release(state).await?;
-    update_jar_from(app, state, id, &release).await
+    update_jar_from(host, state, id, &release).await
 }
 
-async fn update_jar_from(app: &AppHandle, state: &AppState, id: &str, release: &Release) -> Result<Option<String>> {
+async fn update_jar_from(host: &Host, state: &AppState, id: &str, release: &Release) -> Result<Option<String>> {
     let _one_at_a_time = UPDATING.lock().await;
     let instance = state.instances.read().await.get(id)?.clone();
     let asset = pick_asset(release, &instance.game_version).ok_or_else(|| {
@@ -344,7 +351,7 @@ async fn update_jar_from(app: &AppHandle, state: &AppState, id: &str, release: &
     let spec = DownloadSpec::new(asset.browser_download_url.clone(), &dest)
         .with_size(asset.size)
         .with_label("Orbit Client");
-    download_many(state.http.clone(), vec![spec], 1, "install", state.sink(app)).await?;
+    download_many(state.http.clone(), vec![spec], 1, "install", state.sink(host)).await?;
     if let Some(expected) = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) {
         let actual = format!("{:x}", Sha256::digest(std::fs::read(&dest)?));
         if !actual.eq_ignore_ascii_case(expected) {

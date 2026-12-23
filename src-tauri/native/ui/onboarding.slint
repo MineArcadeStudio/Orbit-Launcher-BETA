@@ -1,0 +1,152 @@
+// First run: a short welcome over the world, three steps at most, skippable, shown once.
+// 1. Welcome  2. Orbit Client (install it, or it's already there)  3. Sign in.
+import { Theme, Icon, Glass, Button } from "theme.slint";
+import { Accounts } from "account.slint";
+
+export global Onboarding {
+    in-out property <bool> open;
+    in-out property <int> step;
+    in property <bool> orbit-installed;
+    in property <bool> orbit-busy;
+    in property <string> orbit-note;
+    callback install-orbit();
+    callback sign-in();
+    // Skip or done: never shown again.
+    callback finish();
+}
+
+// The Orbit mark: two stars inside two rings, a moon going round.
+component Emblem inherits Rectangle {
+    width: 132px;
+    height: 132px;
+    Path {
+        width: 100%; height: 100%; viewbox-width: 200; viewbox-height: 200; stroke: #ffffff.with-alpha(0.22); stroke-width: 1.4px; fill: transparent;
+        commands: "M26 100a74 74 0 1 0 148 0a74 74 0 1 0 -148 0";
+    }
+    Path {
+        width: 100%; height: 100%; viewbox-width: 200; viewbox-height: 200; stroke: #ffffff.with-alpha(0.12); stroke-width: 1.4px; fill: transparent;
+        commands: "M4 100a96 96 0 1 0 192 0a96 96 0 1 0 -192 0";
+    }
+    Rectangle {
+        width: 100%; height: 100%;
+        transform-rotation: Theme.reduce-motion ? 0deg : mod(animation-tick() / 10ms, 360) * 1deg;
+        Rectangle { x: parent.width * 0.4775; y: parent.height * 0.1075; width: 6px; height: 6px; border-radius: 3px; background: white; }
+    }
+    Path {
+        x: (parent.width - 40px) / 2; y: (parent.height - 37px) / 2; width: 40px; height: 37px; viewbox-width: 30; viewbox-height: 28; fill: white; stroke-width: 0;
+        commands: "M18 6l2.6 6.6 7 .4-5.4 4.5 1.8 6.9L18 20.5l-6 3.9 1.8-6.9L8.4 13l7-.4zM6 1l1.1 2.8 3 .2-2.3 1.9.8 2.9L6 7.2 3.4 8.8l.8-2.9L1.9 4l3-.2z";
+    }
+}
+
+component StepIcon inherits Rectangle {
+    in property <string> icon;
+    width: 56px; height: 56px; border-radius: 28px;
+    background: #ffffff.with-alpha(0.1);
+    Icon { name: root.icon; width: 24px; height: 24px; x: 16px; y: 16px; }
+}
+
+component Centered inherits HorizontalLayout { alignment: center; @children }
+
+export component OnboardingSheet inherits Rectangle {
+    background: #000000.with-alpha(0.45);
+    TouchArea { }
+    card := Glass {
+        width: min(520px, root.width - 60px);
+        height: min(470px, root.height - 80px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: 30px;
+        TouchArea { }
+        VerticalLayout {
+            padding: 22px; padding-left: 28px; padding-right: 28px; spacing: 0px;
+            // Where you are, and the way out.
+            HorizontalLayout {
+                height: 34px; spacing: 6px;
+                for i in 3: Rectangle {
+                    y: 14px; height: 6px; border-radius: 3px;
+                    width: i == Onboarding.step ? 22px : 6px;
+                    background: i <= Onboarding.step ? Theme.text : #ffffff.with-alpha(0.25);
+                    animate width { duration: Theme.reduce-motion ? 0ms : Theme.move; easing: ease-out; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if Onboarding.step < 2: Rectangle {
+                    width: sk.preferred-width + 24px; border-radius: 17px;
+                    background: ska.has-hover ? #ffffff.with-alpha(0.12) : transparent;
+                    animate background { duration: Theme.quick; }
+                    sk := Text { text: "Skip setup"; x: 12px; height: 100%; vertical-alignment: center; color: Theme.dim; font-weight: 600; font-size: 13px; }
+                    ska := TouchArea { clicked => { Onboarding.finish(); } mouse-cursor: pointer; }
+                }
+            }
+
+            if Onboarding.step == 0: VerticalLayout {
+                vertical-stretch: 1; alignment: center; spacing: 14px;
+                Centered { Emblem { } }
+                Text { text: "Welcome to Orbit"; color: Theme.text; font-family: Theme.display; font-size: 30px; font-weight: 700; horizontal-alignment: center; }
+                Text {
+                    text: "Two quick steps and you're ready to play. You can change everything later.";
+                    color: Theme.dim; wrap: word-wrap; horizontal-alignment: center;
+                }
+                Rectangle { height: 8px; }
+                Centered { Button { text: "Get started"; icon: "right"; primary: true; clicked => { Onboarding.step = 1; } } }
+            }
+
+            if Onboarding.step == 1: VerticalLayout {
+                vertical-stretch: 1; alignment: center; spacing: 12px;
+                Centered { StepIcon { icon: "zap"; } }
+                Text { text: "Orbit Client"; color: Theme.text; font-family: Theme.display; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
+                Text {
+                    text: Onboarding.orbit-installed
+                        ? "Orbit Client is installed. It's first on the Play page, with cosmetics, friends and Party Chat built in."
+                        : "Orbit's own Minecraft client, with cosmetics, friends and Party Chat built in. Install it now, or pick any instance later on the Play page.";
+                    color: Theme.dim; wrap: word-wrap; horizontal-alignment: center;
+                }
+                if Onboarding.orbit-note != "": Text { text: Onboarding.orbit-note; color: Theme.text; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: center; }
+                Rectangle { height: 8px; }
+                Centered {
+                    spacing: 8px;
+                    if !Onboarding.orbit-installed: Button { text: Onboarding.orbit-busy ? "Installing…" : "Install Orbit Client"; icon: "download"; primary: true; busy: Onboarding.orbit-busy; clicked => { Onboarding.install-orbit(); } }
+                    Button {
+                        text: Onboarding.orbit-installed ? "Continue" : Onboarding.orbit-busy ? "Continue" : "Not now";
+                        icon: "right"; primary: Onboarding.orbit-installed;
+                        clicked => { Onboarding.step = 2; }
+                    }
+                }
+            }
+
+            if Onboarding.step == 2: VerticalLayout {
+                vertical-stretch: 1; alignment: center; spacing: 12px;
+                Centered { StepIcon { icon: Accounts.signed-in ? "check" : "user"; } }
+                Text {
+                    text: Accounts.signed-in ? "Signed in as " + Accounts.name : "Sign in to play";
+                    color: Theme.text; font-family: Theme.display; font-size: 26px; font-weight: 700; horizontal-alignment: center; wrap: word-wrap;
+                }
+                Text {
+                    text: Accounts.signed-in
+                        ? "You're ready to play online. Pick an instance and press Play."
+                        : "Use the Microsoft account that owns Minecraft: Java Edition. Your sign-in stays on this PC.";
+                    color: Theme.dim; wrap: word-wrap; horizontal-alignment: center;
+                }
+                Rectangle { height: 8px; }
+                Centered {
+                    spacing: 8px;
+                    if !Accounts.signed-in: Button { text: "Sign in"; icon: "login"; primary: true; clicked => { Onboarding.sign-in(); } }
+                    Button { text: Accounts.signed-in ? "Start playing" : "Later"; icon: Accounts.signed-in ? "play" : ""; primary: Accounts.signed-in; clicked => { Onboarding.finish(); } }
+                }
+            }
+
+            // Back, under every step but the first.
+            HorizontalLayout {
+                height: 34px;
+                if Onboarding.step > 0: Rectangle {
+                    width: bk.preferred-width + 40px; border-radius: 17px;
+                    background: bka.has-hover ? #ffffff.with-alpha(0.12) : transparent;
+                    animate background { duration: Theme.quick; }
+                    Icon { name: "left"; width: 14px; height: 14px; x: 10px; y: 10px; stroke: Theme.dim; }
+                    bk := Text { text: "Back"; x: 28px; height: 100%; vertical-alignment: center; color: Theme.dim; font-weight: 600; font-size: 13px; }
+                    bka := TouchArea { clicked => { Onboarding.step -= 1; } mouse-cursor: pointer; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}

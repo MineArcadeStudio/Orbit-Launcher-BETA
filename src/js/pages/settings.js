@@ -53,6 +53,11 @@ export function openSettings(initialPanel = 'general') {
   cleanup = mount(openDialog.body, PANELS.some((p) => p.id === initialPanel) ? initialPanel : 'general', openDialog.close);
 }
 
+/** Settings drawn in place (the Play page's Settings section); `close` runs for its close button. */
+export function mountSettings(root, close = () => {}) {
+  return mount(root, 'general', close);
+}
+
 /** `#/settings/:section` links open the overlay on top of Home. */
 export function render(_root, params) {
   queueMicrotask(() => {

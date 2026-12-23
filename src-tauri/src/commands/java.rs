@@ -4,12 +4,12 @@ use tauri::{AppHandle, State};
 
 use crate::core::java::{self, JavaRuntime};
 use crate::error::Result;
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 /// Every Java runtime we can find on this machine.
 #[tauri::command]
 pub async fn java_list(state: State<'_, AppState>) -> Result<Vec<JavaRuntime>> {
-    Ok(java::list(&state.paths).await)
+    Ok(java_list_with(&state).await)
 }
 
 /// A Java runtime that satisfies `required_major`, if one exists.
@@ -28,7 +28,7 @@ pub async fn java_install(
     state: State<'_, AppState>,
     required_major: u32,
 ) -> Result<JavaRuntime> {
-    java::install(&state.http, &state.paths, required_major, state.sink(&app)).await
+    java_install_with(&Host::from(&app), &state, required_major).await
 }
 
 /// Java major version a specific Minecraft version needs.
@@ -47,4 +47,14 @@ pub async fn java_requirement(
         .java_version
         .map(|j| java::required_major(&j.component, j.major_version))
         .unwrap_or(8))
+}
+
+/// [`java_list`] without Tauri.
+pub async fn java_list_with(state: &AppState) -> Vec<JavaRuntime> {
+    java::list(&state.paths).await
+}
+
+/// [`java_install`] without Tauri. Progress goes out as `download://progress`.
+pub async fn java_install_with(host: &Host, state: &AppState, required_major: u32) -> Result<JavaRuntime> {
+    java::install(&state.http, &state.paths, required_major, state.sink(host)).await
 }

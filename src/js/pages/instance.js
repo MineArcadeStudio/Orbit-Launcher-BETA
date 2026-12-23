@@ -173,7 +173,7 @@ export function render(root, params) {
     if (next === tab) return;
     tab = next;
     // Keep the URL in step without re-running the router (which would reload the page).
-    history.replaceState(null, '', `#/instance/${encodeURIComponent(id)}/${tab}`);
+    if (!params.embedded) history.replaceState(null, '', `#/instance/${encodeURIComponent(id)}/${tab}`);
     drawTabs();
     mountTab();
   }

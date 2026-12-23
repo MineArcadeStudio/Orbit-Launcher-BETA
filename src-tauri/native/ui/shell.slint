@@ -1,0 +1,100 @@
+// What every page shares: where you are, notifications, and the one progress line for downloads.
+import { Theme, Icon, Glass, Spinner, IconButton } from "theme.slint";
+
+// Pages: "play" (lobby, and your instances below it), "discover", "friends", "news", "settings",
+// "instance" (one instance's page; Nav.instance-id says which).
+export global Nav {
+    in-out property <string> page: "play";
+    in-out property <string> instance-id;
+    // Where Back goes from the instance page.
+    in-out property <string> back-page: "play";
+    // Rust listens to page changes to load what a page needs.
+    callback go(string);
+    // Which way the new page slides in: 1 from the right (a tab further along), -1 from the left.
+    in-out property <int> dir: 1;
+    function order(p: string) -> int {
+        return p == "play" ? 0 : p == "discover" ? 1 : p == "friends" ? 2 : p == "news" ? 3 : p == "settings" ? 4 : 5;
+    }
+    // Go to a page and tell Rust (which loads what the page needs).
+    public function show(page: string) {
+        self.dir = self.page == "instance" ? -1 : self.order(page) >= self.order(self.page) ? 1 : -1;
+        self.page = page; self.go(page);
+    }
+    public function open-instance(id: string) {
+        self.dir = 1;
+        if (self.page != "instance") { self.back-page = self.page; }
+        self.instance-id = id;
+        self.page = "instance";
+        self.go("instance");
+    }
+}
+
+export struct ToastItem { id: int, kind: string, title: string, body: string, action: string }
+
+// Notifications in the bottom-right. kind: info | success | error | call | message
+export global Toasts {
+    in property <[ToastItem]> items;
+    callback dismiss(int);
+    callback act(int);
+}
+
+// The launcher's one progress line (downloads, installs). fraction < 0 means "busy, unknown".
+export global Progress {
+    in property <bool> active;
+    in property <string> label;
+    in property <float> fraction: -1;
+}
+
+export component ToastStack inherits VerticalLayout {
+    alignment: end;
+    spacing: 10px;
+    for t in Toasts.items: Glass {
+        width: 340px;
+        height: tl.preferred-height;
+        border-radius: 20px;
+        tl := HorizontalLayout {
+            padding: 12px;
+            padding-left: 14px;
+            spacing: 12px;
+            Rectangle {
+                width: 30px; height: 30px; border-radius: 15px;
+                background: t.kind == "error" ? Theme.danger.with-alpha(0.25) : #ffffff.with-alpha(0.12);
+                Icon {
+                    name: t.kind == "error" ? "alert" : t.kind == "success" ? "check" : t.kind == "call" ? "phone" : t.kind == "message" ? "chat" : "info";
+                    width: 15px; height: 15px; x: 7.5px; y: 7.5px;
+                    stroke: t.kind == "error" ? Theme.danger : Theme.text;
+                }
+            }
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1; spacing: 2px;
+                Text { text: t.title; color: Theme.text; font-weight: 650; wrap: word-wrap; }
+                if t.body != "": Text { text: t.body; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+                if t.action != "": Rectangle {
+                    height: 30px;
+                    Rectangle {
+                        x: 0; y: 4px; height: 26px; width: at.preferred-width + 24px; border-radius: 13px;
+                        background: ata.has-hover ? #ffffff : #eef0f3;
+                        at := Text { text: t.action; color: Theme.ink; font-weight: 650; font-size: 12.5px; x: 12px; height: 100%; vertical-alignment: center; }
+                        ata := TouchArea { clicked => { Toasts.act(t.id); } mouse-cursor: pointer; }
+                    }
+                }
+            }
+            IconButton { icon: "x"; clicked => { Toasts.dismiss(t.id); } }
+        }
+    }
+}
+
+// The bar under the top bar while something downloads.
+export component ProgressPill inherits Glass {
+    height: 34px;
+    width: min(420px, pr.preferred-width + 36px);
+    pr := HorizontalLayout {
+        padding-left: 14px; padding-right: 16px; spacing: 10px;
+        Spinner { width: 14px; height: 14px; y: 10px; }
+        Text { text: Progress.label; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+    }
+    if Progress.fraction >= 0: Rectangle {
+        x: 0; y: parent.height - 3px; height: 3px; width: parent.width * Progress.fraction; background: Theme.text;
+        animate width { duration: 200ms; }
+    }
+}

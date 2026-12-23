@@ -1,0 +1,115 @@
+/* The Play page as a lobby (0.6.12 test).
+   Decisions kept everywhere:
+   - Liquid glass (.lg) only on the control layer: play bar, friends, badges, small buttons. Content is solid.
+   - Capsules for controls, 22px panels; the accent colour only for Play, Selected and switches that are on.
+   - Title case, no all-caps labels, one icon set. */
+
+/* ---- liquid glass ---- */
+.lg { position: relative; isolation: isolate; background: rgba(255,255,255,.075);
+  backdrop-filter: blur(12px) saturate(175%) brightness(1.06); -webkit-backdrop-filter: blur(12px) saturate(175%) brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.42), inset 0 -1px 0 rgba(255,255,255,.07), inset 0 0 18px rgba(255,255,255,.05), 0 10px 34px rgba(0,0,0,.28); }
+.lg::before { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: -1;
+  background: radial-gradient(120% 70% at 18% -10%, rgba(255,255,255,.22), transparent 55%), radial-gradient(90% 60% at 100% 120%, rgba(255,255,255,.08), transparent 60%); }
+.lg::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; padding: 1px;
+  background: linear-gradient(150deg, rgba(255,255,255,.55), rgba(255,255,255,.06) 35%, rgba(255,255,255,0) 60%, rgba(255,255,255,.22));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+@media (prefers-reduced-transparency: reduce) { .lg { background: #2a3a33; backdrop-filter: none; -webkit-backdrop-filter: none; } }
+
+/* ---- the world slides away as you scroll ---- */
+html.is-lobby .sky { transform: scale(calc(1 + var(--lobby-p, 0) * .06)); filter: blur(calc(var(--lobby-p, 0) * 14px)) brightness(calc(1 - var(--lobby-p, 0) * .45)); will-change: transform, filter; }
+html.is-lobby .view { scroll-snap-type: y proximity; scrollbar-width: none; }
+html.is-lobby .view::-webkit-scrollbar { display: none; }
+
+.page.lobby-page { display: block; max-width: none; padding: 0 304px 0 0; }
+.lobby-sec { min-height: var(--lobby-h, 100%); scroll-snap-align: start; padding: 8px 4px 28px; color: #fff; }
+.lobby-h { font-size: 30px; font-weight: 700; letter-spacing: -.03em; margin: 6px 0 4px; color: #fff; }
+.lobby-rowh { display: flex; align-items: baseline; gap: 10px; margin: 22px 0 12px; font-size: 16px; font-weight: 650; color: #fff; }
+.lobby-rowh span { color: rgba(244,246,242,.62); font-weight: 600; }
+.lobby-solid { background: rgba(16,18,24,.86); border-radius: 22px; }
+
+/* ---- lobby ---- */
+.lobby-play { display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; }
+.lobby-stage { display: flex; flex-direction: column; align-items: center; gap: 14px; transform: translateY(calc(var(--lobby-p, 0) * -60px)); opacity: calc(1 - var(--lobby-p, 0) * 1.6); }
+.playbar { display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 999px; }
+.pick { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 270px; padding: 6px 14px 6px 6px; border: 0; border-radius: 999px; background: none; color: #fff; text-align: left; cursor: pointer; }
+.pick:hover:not(:disabled), .pick[aria-expanded='true'] { background: rgba(255,255,255,.12); }
+.pick-art { width: 44px; height: 44px; border-radius: 50%; flex: none; image-rendering: pixelated; }
+.pick-text { display: flex; flex-direction: column; min-width: 0; }
+.pick-text small { color: rgba(244,246,242,.62); font-size: 11.5px; font-weight: 600; }
+.pick-text b { font-size: 14.5px; font-weight: 650; }
+.pick-chev { width: 16px; height: 16px; color: rgba(244,246,242,.62); flex: none; }
+.vpill { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 700; background: rgba(255,255,255,.1); }
+.playbar-sep { width: 1px; height: 30px; background: rgba(255,255,255,.14); margin: 0 2px; }
+.play-btn { height: 56px; padding: 0 34px 0 28px; border: 0; border-radius: 999px; display: flex; align-items: center; gap: 10px; cursor: pointer;
+  background: var(--primary); color: #14200a; font-size: 18px; font-weight: 750;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.7), inset 0 -2px 0 rgba(0,0,0,.12), 0 6px 22px color-mix(in srgb, var(--primary) 30%, transparent); transition: transform .15s, filter .15s; }
+.play-btn:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
+.play-btn:disabled { opacity: .7; cursor: default; }
+.play-btn .icon { width: 18px; height: 18px; }
+.play-btn.is-stop { background: #f2f2f2; }
+.play-btn.is-small { height: 42px; padding: 0 20px; font-size: 14px; }
+.lobby-hint { display: flex; flex-direction: column; align-items: center; gap: 0; border: 0; background: none; cursor: pointer; color: rgba(244,246,242,.72); font-weight: 600; font-size: 12px; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+.lobby-hint:hover { color: #fff; }
+
+/* ---- instances ---- */
+.lobby-shelf { display: flex; gap: 16px; overflow-x: auto; padding: 6px 6px 10px; scrollbar-width: none; -webkit-mask: linear-gradient(90deg, #000 90%, transparent); mask: linear-gradient(90deg, #000 90%, transparent); }
+.lobby-shelf::-webkit-scrollbar { display: none; }
+.lobby-shelf.is-new { -webkit-mask: none; mask: none; }
+.lobby-tile, .lobby-new { flex: none; width: 300px; display: flex; flex-direction: column; align-items: flex-start; border: 0; padding: 0; background: none; color: #fff; text-align: left; cursor: pointer; }
+.lobby-art { position: relative; width: 300px; height: 180px; border-radius: 20px; overflow: hidden; box-shadow: 0 12px 30px rgba(0,0,0,.4); transition: transform .2s; }
+.lobby-art canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.lobby-tile:hover .lobby-art { transform: translateY(-3px); }
+.lobby-tile.is-selected .lobby-art { outline: 3px solid #fff; outline-offset: 3px; }
+.lobby-badge { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 8px; border-radius: 999px; font-size: 12px; font-weight: 650; color: #fff; }
+.lobby-badge .icon { width: 13px; height: 13px; }
+.lobby-tile b, .lobby-new b { display: block; max-width: 100%; margin-top: 12px; font-size: 15px; font-weight: 650; }
+.lobby-tile small, .lobby-new small { color: rgba(244,246,242,.62); font-size: 12.5px; }
+.lobby-new { width: 200px; }
+.lobby-new-art { width: 200px; height: 120px; border-radius: 20px; display: grid; place-items: center; background: rgba(255,255,255,.055); outline: 1.5px dashed rgba(255,255,255,.18); outline-offset: -1.5px; color: rgba(244,246,242,.62); transition: background .2s; }
+.lobby-new:hover .lobby-new-art { background: rgba(255,255,255,.1); color: #fff; }
+.lobby-new-art .icon { width: 26px; height: 26px; }
+.lobby-advent { margin-top: 26px; padding: 18px; max-width: 760px; }
+
+/* ---- selected instance and settings, drawn in place ---- */
+.lobby-instance { border-radius: 22px; background: rgba(16,18,24,.86); padding: 20px 22px; }
+.lobby-placeholder { display: flex; align-items: center; gap: 18px; padding: 22px; }
+.lobby-placeholder p { color: rgba(244,246,242,.62); margin-top: 4px; }
+.lobby-placeholder .play-btn { margin-left: auto; }
+.lobby-ph-art { width: 64px; height: 64px; border-radius: 18px; image-rendering: pixelated; }
+.lobby-settings .settings-popup { background: rgba(16,18,24,.86); border: 0; border-radius: 22px; }
+.lobby-settings .settings-popup-header { display: none; }
+
+/* ---- friends (fixed control layer) ---- */
+.lobby-friends { position: fixed; right: 28px; top: 98px; bottom: 20px; width: 280px; z-index: 5; display: flex; flex-direction: column; gap: 6px; padding: 16px 12px; border-radius: 26px; color: #fff; }
+.lf-top { display: flex; align-items: center; gap: 8px; padding: 0 6px 8px; }
+.lf-top b { font-size: 16px; font-weight: 700; }
+.lf-top span { color: rgba(244,246,242,.62); font-weight: 600; }
+.lf-add { margin-left: auto; }
+.lf-btn { position: relative; width: 30px; height: 30px; border: 0; border-radius: 50%; display: grid; place-items: center; background: none; color: rgba(244,246,242,.8); cursor: pointer; }
+.lf-btn:hover { background: rgba(255,255,255,.14); color: #fff; }
+.lf-btn .icon { width: 15px; height: 15px; }
+.lf-unread { position: absolute; top: -2px; right: -2px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--primary); color: #14200a; font-size: 10px; font-weight: 750; line-height: 15px; }
+.lf-search { display: flex; align-items: center; gap: 8px; margin: 0 4px 6px; padding: 8px 12px; border-radius: 999px; background: rgba(0,0,0,.18); color: rgba(244,246,242,.45); box-shadow: inset 0 1px 2px rgba(0,0,0,.25); }
+.lf-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #fff; font: inherit; }
+.lf-search input::placeholder { color: rgba(244,246,242,.45); }
+.lf-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 2px; }
+.lf-grp { padding: 8px 8px 2px; font-size: 12px; font-weight: 600; color: rgba(244,246,242,.45); }
+.lf-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 16px; }
+.lf-row:hover { background: rgba(255,255,255,.09); }
+.lf-row.is-off { opacity: .5; }
+.lf-head { flex: none; border-radius: 50%; overflow: hidden; display: block; width: 30px; height: 30px; }
+.lf-head .avatar { border-radius: 50%; }
+.lf-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.lf-who b { font-size: 13.5px; font-weight: 600; }
+.lf-who small { display: flex; align-items: center; gap: 5px; color: rgba(244,246,242,.62); font-size: 12px; }
+.lf-who small i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.lf-row.is-off small i { background: #888; }
+.lf-acts { display: flex; gap: 2px; opacity: .85; }
+.lf-empty { padding: 12px 8px; color: rgba(244,246,242,.62); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.lf-link { border: 0; background: none; padding: 0; color: var(--primary); font-weight: 650; cursor: pointer; }
+
+/* Narrow windows: the friends list leaves, the page gets the room. */
+@media (max-width: 1100px) {
+  .lobby-friends { display: none; }
+  .page.lobby-page { padding-right: 0; }
+}

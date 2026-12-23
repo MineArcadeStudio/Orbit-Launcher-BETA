@@ -1,0 +1,631 @@
+// Discover: Modrinth mods, modpacks, shaders, resource packs and data packs, a project's own page,
+// installing into an instance, and content updates for an instance.
+import { Theme, Icon, Glass, Solid, Button, IconButton, TextField, Segmented, TabStrip, Spinner, EmptyState, Sheet, Scroll } from "theme.slint";
+import { Nav } from "shell.slint";
+
+// One search result (also used for the open project's header).
+// state: "" | "busy" | "installed"
+export struct Hit { id: string, title: string, author: string, description: string, downloads: string, updated: string, tags: string, icon: image, has-icon: bool, state: string }
+export struct Choice { label: string, on: bool }
+// One block of a project's description. kind: h1 | h2 | h3 | p | li | code | quote | rule
+export struct MdBlock { kind: string, text: string }
+// One version on a project page. kind: release | beta | alpha. state: "" | "busy" | "installed"
+export struct VerRow { id: string, name: string, meta: string, kind: string, fits: bool, state: string }
+// One available update. state: "" | "busy" | "done"
+export struct UpdRow { project-id: string, title: string, sub: string, icon: image, has-icon: bool, state: string }
+
+export global Discover {
+    // 0 mods, 1 modpacks, 2 shaders, 3 resource packs, 4 data packs, 5 updates
+    in-out property <int> section: 0;
+    in-out property <string> query;
+    in property <[string]> sorts: ["Relevance", "Downloads", "Followers", "Newest", "Recently updated"];
+    in-out property <int> sort: 0;
+    in property <[string]> game-versions: ["Any version"];
+    in-out property <int> game-version: 0;
+    in property <[string]> loaders: ["Any loader", "Fabric", "Quilt", "Forge", "NeoForge"];
+    in-out property <int> loader: 0;
+    in property <bool> loader-applies: true;
+    in property <[Choice]> categories;
+    in property <int> category-count;
+    in property <bool> filtered;
+
+    // results. state: loading | error | empty | ok
+    in property <[Hit]> hits;
+    in property <string> state: "loading";
+    in property <string> error;
+    in property <string> results-line;
+    in property <bool> more;
+    in property <bool> loading-more;
+    // bumped by Rust when a new search starts, to scroll back to the top
+    in-out property <int> scroll-reset;
+
+    // where things install
+    in property <[string]> targets;
+    in-out property <int> target: 0;
+    in property <string> target-note;
+
+    // the open project. p-state: loading | error | ok
+    in property <bool> project-open;
+    in property <string> p-state: "loading";
+    in property <string> p-error;
+    in property <Hit> project;
+    in property <string> p-kind;
+    in property <string> p-stats;
+    in property <image> p-gallery;
+    in property <bool> p-has-gallery;
+    in property <int> p-gallery-index;
+    in property <int> p-gallery-count;
+    in property <string> p-gallery-caption;
+    in property <[MdBlock]> p-body;
+    in property <[VerRow]> p-versions;
+    in property <string> p-versions-line;
+    in-out property <int> p-tab: 0;
+    in property <string> p-fit;
+    in property <bool> p-fits: true;
+    in property <string> p-deps;
+    in property <bool> p-is-pack;
+
+    // updates for the target instance. u-state: loading | error | empty | ok | none
+    in property <[UpdRow]> updates;
+    in property <string> u-state: "loading";
+    in property <string> u-error;
+    in property <bool> u-all-busy;
+
+    // the modpack sheet. pack-state: loading | error | ok
+    in property <bool> pack-open;
+    in property <string> pack-title;
+    in property <image> pack-icon;
+    in property <bool> pack-has-icon;
+    in-out property <string> pack-name;
+    in property <[string]> pack-versions;
+    in-out property <int> pack-version: 0;
+    in property <string> pack-info;
+    in property <string> pack-state: "loading";
+    in property <string> pack-error;
+    in property <bool> pack-busy;
+
+    callback set-section(int);
+    callback search(string);
+    callback set-sort(int);
+    callback set-game-version(int);
+    callback set-loader(int);
+    callback toggle-category(int);
+    callback clear-categories();
+    callback reset-filters();
+    callback load-more();
+    callback retry();
+    callback open(int);
+    callback install(int);
+    callback set-target(int);
+    callback back();
+    callback p-install();
+    callback p-install-version(int);
+    callback p-gallery-step(int);
+    callback p-open-web();
+    callback p-retry();
+    callback u-update(int);
+    callback u-update-all();
+    callback u-refresh();
+    callback pack-version-changed(int);
+    callback pack-create();
+    callback pack-close();
+}
+
+// A capsule that opens a list to pick one option from. Shared with the create sheets.
+export component Picker inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current;
+    in property <string> label;
+    in property <length> menu-width: 0px;
+    in property <bool> enabled: true;
+    in property <string> placeholder: "Choose";
+    callback changed(int);
+    height: 38px;
+    horizontal-stretch: 0;
+    border-radius: 19px;
+    min-width: row.preferred-width;
+    opacity: enabled ? 1 : 0.55;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? #ffffff.with-alpha(0.14) : #ffffff.with-alpha(0.09);
+    animate background { duration: Theme.quick; }
+    row := HorizontalLayout {
+        padding-left: 16px; padding-right: 12px; spacing: 7px;
+        if root.label != "": Text { text: root.label; color: Theme.dim; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+        Text {
+            text: root.current >= 0 && root.current < root.options.length ? root.options[root.current] : root.placeholder;
+            color: Theme.text; font-size: 13.5px; font-weight: 650; vertical-alignment: center; overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Icon { name: "chev"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+    }
+    ta := TouchArea { enabled: root.enabled && root.options.length > 0; clicked => { popup.show(); } mouse-cursor: pointer; }
+    popup := PopupWindow {
+        x: 0; y: root.height + 6px;
+        width: max(root.width, root.menu-width);
+        height: min(col.preferred-height + 12px, 340px);
+        Glass {
+            border-radius: 20px;
+            Scroll {
+                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                content-height: col.preferred-height;
+                col := VerticalLayout {
+                    spacing: 2px;
+                    for o[i] in root.options: Rectangle {
+                        height: 34px; border-radius: 14px;
+                        background: i == root.current ? #ffffff.with-alpha(0.16) : ota.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 10px; spacing: 8px;
+                            Text { text: o; color: Theme.text; font-size: 13px; font-weight: i == root.current ? 650 : 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            if i == root.current: Icon { name: "check"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; }
+                        }
+                        ota := TouchArea { clicked => { root.current = i; root.changed(i); } mouse-cursor: pointer; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Pick any number of categories.
+component CategoryPicker inherits Rectangle {
+    height: 38px;
+    horizontal-stretch: 0;
+    border-radius: 19px;
+    min-width: row.preferred-width;
+    background: ta.pressed ? Theme.pressed : ta.has-hover || Discover.category-count > 0 ? #ffffff.with-alpha(0.14) : #ffffff.with-alpha(0.09);
+    animate background { duration: Theme.quick; }
+    row := HorizontalLayout {
+        padding-left: 14px; padding-right: 12px; spacing: 7px;
+        Icon { name: "filter"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+        Text { text: Discover.category-count > 0 ? "Categories · " + Discover.category-count : "Categories"; color: Theme.text; font-size: 13.5px; font-weight: 650; vertical-alignment: center; }
+        Icon { name: "chev"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+    }
+    ta := TouchArea { enabled: Discover.categories.length > 0; clicked => { popup.show(); } mouse-cursor: pointer; }
+    popup := PopupWindow {
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        x: root.width - self.width; y: root.height + 6px;
+        width: 250px;
+        height: min(col.preferred-height + 12px, 380px);
+        Glass {
+            border-radius: 20px;
+            Scroll {
+                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                content-height: col.preferred-height;
+                col := VerticalLayout {
+                    spacing: 2px;
+                    for c[i] in Discover.categories: Rectangle {
+                        height: 34px; border-radius: 14px;
+                        background: cta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 10px;
+                            Rectangle {
+                                width: 18px; height: 18px; y: 8px; border-radius: 6px;
+                                background: c.on ? Theme.text : transparent;
+                                border-width: c.on ? 0px : 1.5px; border-color: #ffffff.with-alpha(0.35);
+                                if c.on: Icon { name: "check"; width: 13px; height: 13px; x: 2.5px; y: 2.5px; stroke: Theme.ink; stroke-width: 2.4px; }
+                            }
+                            Text { text: c.label; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
+                        cta := TouchArea { clicked => { Discover.toggle-category(i); } mouse-cursor: pointer; }
+                    }
+                    if Discover.category-count > 0: Rectangle {
+                        height: 34px; border-radius: 14px;
+                        background: xta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+                        Text { x: 12px; text: "Clear categories"; color: Theme.dim; font-size: 13px; font-weight: 600; vertical-alignment: center; height: 100%; }
+                        xta := TouchArea { clicked => { Discover.clear-categories(); } mouse-cursor: pointer; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A project's icon, or its first letter while there is none.
+component ProjectIcon inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-icon;
+    in property <string> title;
+    border-radius: self.width * 0.24;
+    clip: true;
+    background: #ffffff.with-alpha(0.08);
+    if root.has-icon: Image { width: 100%; height: 100%; source: root.source; image-fit: cover; }
+    if !root.has-icon: Icon { name: "box"; width: root.width * 0.42; height: root.width * 0.42; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; stroke: Theme.faint; }
+}
+
+// The small install button on cards and rows.
+component InstallButton inherits Button {
+                        horizontal-stretch: 0;
+    in property <string> state;
+    in property <bool> pack;
+    height: 32px;
+    text: state == "busy" ? "Installing" : state == "installed" ? "Installed" : "Install";
+    icon: state == "installed" ? "check" : pack ? "box" : "download";
+    busy: state == "busy";
+    enabled: state != "installed";
+}
+
+component HitCard inherits Rectangle {
+    in property <Hit> hit;
+    in property <int> index;
+    // cards are built a few at a time (see Browse), so they come in one after another
+    property <bool> on: false;
+    property <float> shown: self.on ? 1 : 0;
+    animate shown { duration: Theme.slow; delay: Theme.reduce-motion ? 0ms : min(root.index, 3) * 35ms; easing: ease-out-back; }
+    // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: true; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; parent.on = true; } } }
+    opacity: min(1, self.shown * 1.4);
+    transform-scale: (0.95 + 0.05 * self.shown) * 100%;
+    in property <bool> pack;
+    callback open();
+    callback install();
+    Solid {
+        border-radius: 20px;
+        background: cta.has-hover ? #1a1c22.with-alpha(0.92) : Theme.solid;
+        animate background { duration: Theme.quick; }
+        border-width: 1px;
+        border-color: cta.has-hover ? #ffffff.with-alpha(0.12) : #ffffff.with-alpha(0.05);
+    }
+    cta := TouchArea { clicked => { root.open(); } mouse-cursor: pointer; }
+    VerticalLayout {
+        padding: 14px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 12px; vertical-stretch: 0;
+            ProjectIcon { width: 48px; height: 48px; source: root.hit.icon; has-icon: root.hit.has-icon; title: root.hit.title; }
+            VerticalLayout {
+                alignment: center; spacing: 2px; horizontal-stretch: 1;
+                Text { text: root.hit.title; color: Theme.text; font-size: 14.5px; font-weight: 650; overflow: elide; }
+                Text { text: root.hit.author != "" ? "by " + root.hit.author : ""; color: Theme.dim; font-size: 12px; overflow: elide; }
+            }
+        }
+        Text {
+            text: root.hit.description; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; overflow: elide;
+            vertical-stretch: 1; min-height: 0px;
+        }
+        HorizontalLayout {
+            spacing: 10px; height: 32px;
+            Text { text: root.hit.downloads + " downloads" + (root.hit.updated != "" ? "  ·  " + root.hit.updated : ""); color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            InstallButton {
+                state: root.hit.state; pack: root.pack; clicked => { root.install(); }
+                opacity: cta.has-hover || self.hovered || root.hit.state != "" ? (root.hit.state == "installed" ? 0.55 : 1) : 0;
+                animate opacity { duration: Theme.quick; }
+            }
+        }
+    }
+}
+
+// Search, filters and results.
+component Browse inherits VerticalLayout {
+    spacing: 14px;
+    HorizontalLayout {
+        spacing: 8px;
+        search := TextField {
+            horizontal-stretch: 1; min-width: 200px;
+            icon: "search";
+            placeholder: Discover.section == 1 ? "Search modpacks" : Discover.section == 2 ? "Search shaders" : Discover.section == 3 ? "Search resource packs" : Discover.section == 4 ? "Search data packs" : "Search mods";
+            text <=> Discover.query;
+            edited(t) => { Discover.search(t); }
+            accepted(t) => { Discover.search(t); }
+        }
+        Picker { options: Discover.sorts; current <=> Discover.sort; menu-width: 190px; changed(i) => { Discover.set-sort(i); } }
+        Picker { options: Discover.game-versions; current <=> Discover.game-version; menu-width: 170px; changed(i) => { Discover.set-game-version(i); } }
+        if Discover.loader-applies: Picker { options: Discover.loaders; current <=> Discover.loader; menu-width: 160px; changed(i) => { Discover.set-loader(i); } }
+        CategoryPicker { }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        if Discover.state == "loading": Solid { EmptyState { loading: true; title: "Finding projects"; } }
+        if Discover.state == "error": Solid {
+            EmptyState {
+                icon: "alert"; title: "Couldn't reach Modrinth"; body: Discover.error;
+                Button { horizontal-stretch: 0; text: "Try again"; icon: "refresh"; clicked => { Discover.retry(); } }
+            }
+        }
+        if Discover.state == "empty": Solid {
+            EmptyState {
+                icon: "compass"; title: "Nothing found"; body: "Try another search or loosen your filters.";
+                if Discover.filtered: Button { horizontal-stretch: 0; text: "Reset filters"; icon: "refresh"; clicked => { Discover.reset-filters(); } }
+            }
+        }
+        if Discover.state == "ok": results := Scroll {
+            property <length> gap: 14px;
+            property <int> cols: max(1, floor((self.width + self.gap) / 300px));
+            property <length> cw: (self.width - (self.cols - 1) * self.gap) / self.cols;
+            property <length> ch: 158px;
+            property <int> reset: Discover.scroll-reset;
+            changed reset => { self.content-y = 0; self.built = 3; }
+            // how many cards are there so far: a few at once, so results never stall the page
+            property <int> built: 3;
+            Timer { interval: 24ms; running: results.built < Discover.hits.length; triggered => { results.built += 1; } }
+            property <int> rows: ceil(Discover.hits.length / self.cols);
+            content-height: 28px + self.rows * (self.ch + self.gap) + 60px;
+            changed content-y => {
+                if (Discover.more && !Discover.loading-more && -self.content-y + self.height > self.content-height - 360px) { Discover.load-more(); }
+            }
+            Text { x: 0px; y: 0; height: 20px; text: Discover.results-line; color: Theme.dim; font-size: 12.5px; font-weight: 600; }
+            for h[i] in Discover.hits: Rectangle {
+                x: mod(i, results.cols) * (results.cw + results.gap);
+                y: 28px + floor(i / results.cols) * (results.ch + results.gap);
+                width: results.cw; height: results.ch;
+                if i < results.built: HitCard {
+                    index: i;
+                    width: 100%; height: 100%;
+                    hit: h;
+                    pack: Discover.section == 1;
+                    open => { Discover.open(i); }
+                    install => { Discover.install(i); }
+                }
+            }
+            HorizontalLayout {
+                y: 28px + results.rows * (results.ch + results.gap) + 4px; height: 40px; width: results.width;
+                alignment: center;
+                if Discover.loading-more: Spinner { width: 20px; height: 20px; y: 10px; }
+                if !Discover.loading-more && Discover.more: Button { horizontal-stretch: 0; text: "Load more"; clicked => { Discover.load-more(); } }
+            }
+        }
+    }
+}
+
+// A project's page: header, description or versions, gallery.
+component ProjectView inherits VerticalLayout {
+    spacing: 14px;
+    HorizontalLayout {
+        spacing: 10px;
+        Button { horizontal-stretch: 0; text: "Back"; icon: "left"; clicked => { Discover.back(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if Discover.p-state == "ok": Button { horizontal-stretch: 0; text: "Modrinth"; icon: "external"; clicked => { Discover.p-open-web(); } }
+    }
+    if Discover.p-state == "loading": Solid { vertical-stretch: 1; EmptyState { loading: true; title: "Loading project"; } }
+    if Discover.p-state == "error": Solid {
+        vertical-stretch: 1;
+        EmptyState {
+            icon: "alert"; title: "Couldn't load this project"; body: Discover.p-error;
+            Button { horizontal-stretch: 0; text: "Try again"; icon: "refresh"; clicked => { Discover.p-retry(); } }
+        }
+    }
+    if Discover.p-state == "ok": Solid {
+        height: head.preferred-height;
+        head := HorizontalLayout {
+            padding: 18px; spacing: 18px;
+            ProjectIcon { width: 84px; height: 84px; source: Discover.project.icon; has-icon: Discover.project.has-icon; title: Discover.project.title; }
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 4px; alignment: center;
+                Text { text: Discover.project.title; color: Theme.text; font-family: Theme.display; font-size: 26px; font-weight: 700; overflow: elide; }
+                Text { text: Discover.p-kind + (Discover.project.author != "" ? " · by " + Discover.project.author : ""); color: Theme.dim; font-size: 13px; }
+                Text { text: Discover.project.description; color: Theme.text; font-size: 13.5px; wrap: word-wrap; }
+                Text { text: Discover.p-stats; color: Theme.faint; font-size: 12.5px; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 6px; width: 230px;
+                HorizontalLayout {
+                    alignment: end;
+                    Button {
+                        horizontal-stretch: 0;
+                        primary: true;
+                        text: Discover.project.state == "busy" ? "Installing" : Discover.project.state == "installed" ? "Installed" : Discover.p-is-pack ? "Install modpack" : "Install";
+                        icon: Discover.project.state == "installed" ? "check" : Discover.p-is-pack ? "box" : "download";
+                        busy: Discover.project.state == "busy";
+                        enabled: Discover.project.state != "installed" && Discover.p-fits;
+                        clicked => { Discover.p-install(); }
+                    }
+                }
+                if Discover.p-fit != "": Text { text: Discover.p-fit; color: Theme.dim; font-size: 12px; horizontal-alignment: right; wrap: word-wrap; }
+                if Discover.p-deps != "": Text { text: Discover.p-deps; color: Theme.faint; font-size: 12px; horizontal-alignment: right; wrap: word-wrap; }
+            }
+        }
+    }
+    if Discover.p-state == "ok": HorizontalLayout {
+        vertical-stretch: 1; spacing: 14px;
+        Solid {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: 14px; spacing: 10px;
+                HorizontalLayout {
+                    Segmented { options: ["Description", "Versions"]; current <=> Discover.p-tab; }
+                    Rectangle { horizontal-stretch: 1; }
+                    if Discover.p-tab == 1: Text { text: Discover.p-versions-line; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
+                }
+                if Discover.p-tab == 0: Scroll {
+                    max-height: 100000px;
+                    vertical-stretch: 1;
+                    content-height: body.preferred-height;
+                    body := VerticalLayout {
+                        padding-left: 6px; padding-right: 10px; padding-bottom: 16px; spacing: 8px;
+                        if Discover.p-body.length == 0: Text { text: "No description provided."; color: Theme.dim; }
+                        for b in Discover.p-body: Rectangle {
+                            height: bt.preferred-height + (b.kind == "code" ? 16px : b.kind == "h1" || b.kind == "h2" ? 8px : 0px);
+                            background: b.kind == "code" ? #000000.with-alpha(0.25) : transparent;
+                            border-radius: 10px;
+                            if b.kind == "quote": Rectangle { x: 0; width: 3px; height: 100%; border-radius: 1.5px; background: #ffffff.with-alpha(0.25); }
+                            if b.kind == "rule": Rectangle { y: parent.height / 2; height: 1px; background: Theme.line; }
+                            if b.kind == "li": Text { x: 6px; y: 0; text: "•"; color: Theme.dim; font-size: 13.5px; }
+                            bt := Text {
+                                x: b.kind == "li" ? 22px : b.kind == "quote" ? 14px : b.kind == "code" ? 10px : 0px;
+                                y: b.kind == "code" ? 8px : b.kind == "h1" || b.kind == "h2" ? 8px : 0px;
+                                width: parent.width - self.x - (b.kind == "code" ? 10px : 0px);
+                                text: b.text;
+                                wrap: word-wrap;
+                                color: b.kind == "quote" ? Theme.dim : Theme.text;
+                                font-family: b.kind == "code" ? "Cascadia Mono" : b.kind == "h1" || b.kind == "h2" ? Theme.display : Theme.font;
+                                font-size: b.kind == "h1" ? 22px : b.kind == "h2" ? 18px : b.kind == "h3" ? 15px : b.kind == "code" ? 12px : 13.5px;
+                                font-weight: b.kind == "h1" || b.kind == "h2" || b.kind == "h3" ? 700 : 400;
+                            }
+                        }
+                    }
+                }
+                if Discover.p-tab == 1: Scroll {
+                    max-height: 100000px;
+                    vertical-stretch: 1;
+                    content-height: vl.preferred-height;
+                    vl := VerticalLayout {
+                        spacing: 2px;
+                        if Discover.p-versions.length == 0: Text { text: "This project has no downloadable files yet."; color: Theme.dim; }
+                        for v[i] in Discover.p-versions: Rectangle {
+                            height: 54px; border-radius: 14px;
+                            background: vta.has-hover ? #ffffff.with-alpha(0.05) : transparent;
+                            vta := TouchArea { }
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 8px; spacing: 12px;
+                                Rectangle {
+                                    width: 24px; height: 24px; y: 15px; border-radius: 12px;
+                                    background: v.kind == "release" ? #ffffff.with-alpha(0.14) : transparent;
+                                    border-width: v.kind == "release" ? 0px : 1px; border-color: #ffffff.with-alpha(0.3);
+                                    Text { text: v.kind == "beta" ? "B" : v.kind == "alpha" ? "A" : "R"; color: Theme.dim; font-size: 11px; font-weight: 750; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 1; spacing: 1px;
+                                    Text { text: v.name; color: v.fits ? Theme.text : Theme.dim; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                                    Text { text: v.meta; color: Theme.faint; font-size: 12px; overflow: elide; }
+                                }
+                                InstallButton { y: 11px; state: v.state; pack: Discover.p-is-pack; enabled: v.state != "installed" && (v.fits || Discover.p-is-pack); clicked => { Discover.p-install-version(i); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if Discover.p-has-gallery: Solid {
+            width: min(420px, parent.width * 0.42);
+            clip: true;
+            VerticalLayout {
+                padding: 12px; spacing: 10px; alignment: start;
+                Rectangle {
+                    height: self.width * 9 / 16; border-radius: 14px; clip: true; background: #000000.with-alpha(0.3);
+                    Image { width: 100%; height: 100%; source: Discover.p-gallery; image-fit: cover; }
+                }
+                HorizontalLayout {
+                    spacing: 6px; vertical-stretch: 0;
+                    Text { text: Discover.p-gallery-caption; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                    if Discover.p-gallery-count > 1: IconButton { icon: "left"; clicked => { Discover.p-gallery-step(-1); } }
+                    if Discover.p-gallery-count > 1: Text { text: (Discover.p-gallery-index + 1) + " / " + Discover.p-gallery-count; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    if Discover.p-gallery-count > 1: IconButton { icon: "right"; clicked => { Discover.p-gallery-step(1); } }
+                }
+            }
+        }
+    }
+}
+
+// Content updates for the target instance.
+component Updates inherits Solid {
+    VerticalLayout {
+        padding: 14px; spacing: 10px;
+        HorizontalLayout {
+            spacing: 8px; padding-left: 4px;
+            Text {
+                text: Discover.u-state == "ok" ? Discover.updates.length + (Discover.updates.length == 1 ? " update available" : " updates available") : "Updates";
+                color: Theme.text; font-size: 15px; font-weight: 650; vertical-alignment: center; horizontal-stretch: 1;
+            }
+            Button { horizontal-stretch: 0; text: "Check again"; icon: "refresh"; enabled: Discover.u-state != "loading" && !Discover.u-all-busy; clicked => { Discover.u-refresh(); } }
+            if Discover.u-state == "ok": Button { horizontal-stretch: 0; primary: true; text: Discover.u-all-busy ? "Updating" : "Update all"; icon: "download"; busy: Discover.u-all-busy; clicked => { Discover.u-update-all(); } }
+        }
+        if Discover.u-state == "loading": EmptyState { vertical-stretch: 1; loading: true; title: "Checking for updates"; }
+        if Discover.u-state == "none": EmptyState { vertical-stretch: 1; icon: "box"; title: "No instance to check"; body: "Make an instance first, then its mods show up here."; }
+        if Discover.u-state == "empty": EmptyState { vertical-stretch: 1; icon: "check"; title: "Everything is up to date"; body: "Mods and packs from Modrinth or CurseForge in this instance are on their newest version."; }
+        if Discover.u-state == "error": EmptyState {
+            vertical-stretch: 1; icon: "alert"; title: "Couldn't check for updates"; body: Discover.u-error;
+            Button { horizontal-stretch: 0; text: "Try again"; icon: "refresh"; clicked => { Discover.u-refresh(); } }
+        }
+        if Discover.u-state == "ok": Scroll {
+            max-height: 100000px;
+            vertical-stretch: 1;
+            content-height: ul.preferred-height;
+            ul := VerticalLayout {
+                spacing: 2px;
+                for u[i] in Discover.updates: Rectangle {
+                    height: 58px; border-radius: 14px;
+                    background: uta.has-hover ? #ffffff.with-alpha(0.05) : transparent;
+                    uta := TouchArea { }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 12px;
+                        ProjectIcon { width: 38px; height: 38px; y: 10px; source: u.icon; has-icon: u.has-icon; title: u.title; }
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1; spacing: 1px;
+                            Text { text: u.title; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                            Text { text: u.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+                        }
+                        Button {
+                        horizontal-stretch: 0;
+                            y: 12px; height: 34px;
+                            text: u.state == "busy" ? "Updating" : u.state == "done" ? "Updated" : "Update";
+                            icon: u.state == "done" ? "check" : "download";
+                            busy: u.state == "busy"; enabled: u.state == "" && !Discover.u-all-busy;
+                            clicked => { Discover.u-update(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Install a modpack as a new instance.
+component PackSheet inherits Sheet {
+    title: "Install modpack";
+    sheet-width: 520px;
+    sheet-height: 400px;
+    close => { if (!Discover.pack-busy) { Discover.pack-close(); } }
+    HorizontalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        ProjectIcon { width: 44px; height: 44px; source: Discover.pack-icon; has-icon: Discover.pack-has-icon; title: Discover.pack-title; }
+        VerticalLayout {
+            alignment: center;
+            Text { text: Discover.pack-title; color: Theme.text; font-size: 15px; font-weight: 650; overflow: elide; }
+            Text { text: "Makes a new instance with the right Minecraft version and loader."; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Text { text: "Name"; color: Theme.dim; font-size: 12.5px; font-weight: 600; }
+        TextField { text <=> Discover.pack-name; placeholder: Discover.pack-title; }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Text { text: "Version"; color: Theme.dim; font-size: 12.5px; font-weight: 600; }
+        if Discover.pack-state == "loading": HorizontalLayout { height: 38px; spacing: 8px; Spinner { y: 11px; } Text { text: "Loading versions"; color: Theme.dim; vertical-alignment: center; } }
+        if Discover.pack-state != "loading": Picker {
+            options: Discover.pack-versions; current <=> Discover.pack-version; enabled: !Discover.pack-busy;
+            placeholder: "No versions";
+            changed(i) => { Discover.pack-version-changed(i); }
+        }
+        Text { text: Discover.pack-info; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
+    }
+    if Discover.pack-error != "": Text { text: Discover.pack-error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 8px; alignment: end; vertical-stretch: 0;
+        Button { horizontal-stretch: 0; text: "Cancel"; enabled: !Discover.pack-busy; clicked => { Discover.pack-close(); } }
+        Button {
+                        horizontal-stretch: 0;
+            primary: true; text: Discover.pack-busy ? "Installing" : "Create instance"; icon: "box";
+            busy: Discover.pack-busy; enabled: Discover.pack-state == "ok" && Discover.pack-versions.length > 0;
+            clicked => { Discover.pack-create(); }
+        }
+    }
+}
+
+export component DiscoverPage inherits Rectangle {
+    VerticalLayout {
+        padding: 40px; padding-top: 16px; padding-bottom: 24px; spacing: 14px;
+        if !Discover.project-open: HorizontalLayout {
+            spacing: 10px;
+            TabStrip {
+                options: ["Mods", "Modpacks", "Shaders", "Resource packs", "Data packs", "Updates"];
+                current <=> Discover.section;
+                changed(i) => { Discover.set-section(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if Discover.target-note != "" && root.width > 1180px: Text { text: Discover.target-note; color: Theme.dim; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 220px; }
+            if Discover.section != 1: Picker {
+                label: Discover.section == 5 ? "Instance" : "Install to";
+                options: Discover.targets; current <=> Discover.target;
+                placeholder: "No instances";
+                max-width: 300px;
+                menu-width: 260px;
+                changed(i) => { Discover.set-target(i); }
+            }
+            if Discover.section == 1: Text { text: "Modpacks install as a new instance"; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
+        }
+        if !Discover.project-open && Discover.section != 5: Browse { vertical-stretch: 1; }
+        if !Discover.project-open && Discover.section == 5: Updates { vertical-stretch: 1; }
+        if Discover.project-open: ProjectView { vertical-stretch: 1; }
+    }
+    if Discover.pack-open: PackSheet { }
+}

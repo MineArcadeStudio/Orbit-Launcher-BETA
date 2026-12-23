@@ -1,0 +1,450 @@
+// Settings: a list of sections on the left (glass), the section's panels on the right (solid).
+// Everything saves as soon as it changes; only a failure says anything.
+import { Theme, Icon, Glass, Solid, Button, IconButton, Toggle, TextField, Segmented, Slider, Spinner, SettingRow, Group, PageTitle, EmptyState, Sheet, Scroll } from "theme.slint";
+import { Accounts, Prefs, SectionItem } from "account.slint";
+
+component SectionButton inherits Rectangle {
+    in property <SectionItem> item;
+    in property <bool> on;
+    callback clicked;
+    height: 36px;
+    // a short bar marks the open section
+    Rectangle {
+        x: 0; width: 2px; border-radius: 1px; background: Theme.text;
+        height: root.on ? 16px : 0px; y: (parent.height - self.height) / 2;
+        animate height { duration: Theme.spring; easing: ease-out-back; }
+    }
+    Text {
+        x: 14px; height: parent.height; text: root.item.label; font-size: 14px; font-weight: 600; vertical-alignment: center;
+        color: root.on ? Theme.text : ta.has-hover ? Theme.text.with-alpha(0.85) : Theme.dim;
+        animate color { duration: Theme.quick; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// A slider row: title and value on top, slider under it.
+component SliderRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> value-label;
+    in property <bool> first;
+    in property <float> minimum;
+    in property <float> maximum;
+    in-out property <float> value;
+    callback moved(float);
+    callback released(float);
+    min-height: col.preferred-height;
+    if !root.first: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: Theme.line; }
+    col := VerticalLayout {
+        padding: 16px; padding-top: 14px; padding-bottom: 14px; spacing: 10px;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: root.title; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                if root.description != "": Text { text: root.description; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+            }
+            Text { text: root.value-label; color: Theme.text; font-size: 13.5px; font-weight: 650; vertical-alignment: center; }
+        }
+        Slider {
+            minimum: root.minimum; maximum: root.maximum; value <=> root.value;
+            moved(v) => { root.moved(v); }
+            released(v) => { root.released(v); }
+        }
+    }
+}
+
+component ToggleRow inherits SettingRow {
+    in-out property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    Toggle { on <=> root.on; enabled: root.enabled; y: (parent.height - self.height) / 2; toggled(v) => { root.toggled(v); } }
+}
+
+component Body inherits Text {
+    color: Theme.dim; font-size: 12.5px; wrap: word-wrap;
+}
+
+component GeneralSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Launcher";
+        SettingRow {
+            first: true; title: "When a game starts"; description: "";
+            Segmented { y: (parent.height - self.height) / 2; options: ["Keep open", "Minimize", "Close"]; current <=> Prefs.on-start; changed(i) => { Prefs.set-number("on-start", i); } }
+        }
+        ToggleRow { title: "Check for updates on start"; description: ""; on <=> Prefs.check-updates; toggled(v) => { Prefs.set-bool("check-updates", v); } }
+        ToggleRow { title: "Discord Rich Presence"; description: "Shows what you're playing on Discord."; on <=> Prefs.discord; toggled(v) => { Prefs.set-bool("discord", v); } }
+    }
+    Group {
+        title: "Versions and downloads";
+        ToggleRow { first: true; title: "Show snapshots and betas"; description: ""; on <=> Prefs.show-snapshots; toggled(v) => { Prefs.set-bool("show-snapshots", v); } }
+        SliderRow {
+            title: "Downloads at once"; description: ""; value-label: round(Prefs.downloads);
+            minimum: 1; maximum: 32; value <=> Prefs.downloads;
+            moved(v) => { Prefs.downloads = round(v); }
+            released(v) => { Prefs.set-number("downloads", round(v)); }
+        }
+    }
+    Group {
+        title: "Featured server";
+        SettingRow {
+            first: true; title: "Server address"; description: "Used by the Join buttons and new instances.";
+            TextField {
+                width: 240px; y: (parent.height - self.height) / 2; text <=> Prefs.featured-server; placeholder: "farms.minearcade.org"; icon: "server";
+                edited(t) => { Prefs.set-text("featured-server", t); }
+            }
+        }
+    }
+}
+
+component GameSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Memory for new instances";
+        SliderRow {
+            first: true; title: "Maximum"; description: "Your computer has " + round(Prefs.total-memory / 1024) + " GB.";
+            value-label: Prefs.mem-max >= 1024 ? round(Prefs.mem-max / 102.4) / 10 + " GB" : round(Prefs.mem-max) + " MB";
+            minimum: 512; maximum: max(1024, Prefs.total-memory); value <=> Prefs.mem-max;
+            moved(v) => { Prefs.mem-max = round(v / 256) * 256; if (Prefs.mem-min > Prefs.mem-max) { Prefs.mem-min = Prefs.mem-max; } }
+            released(v) => { Prefs.set-number("mem-max", Prefs.mem-max); }
+        }
+        SliderRow {
+            title: "Minimum"; description: "";
+            value-label: Prefs.mem-min >= 1024 ? round(Prefs.mem-min / 102.4) / 10 + " GB" : round(Prefs.mem-min) + " MB";
+            minimum: 256; maximum: max(512, Prefs.mem-max); value <=> Prefs.mem-min;
+            moved(v) => { Prefs.mem-min = round(v / 256) * 256; }
+            released(v) => { Prefs.set-number("mem-min", Prefs.mem-min); }
+        }
+    }
+    Group {
+        title: "Performance";
+        ToggleRow { first: true; title: "Automatic FPS boost"; description: "Adds Sodium, Lithium and FerriteCore when an instance starts."; on <=> Prefs.auto-fps; toggled(v) => { Prefs.set-bool("auto-fps", v); } }
+        ToggleRow { title: "Performance launch"; description: "Higher priority. Turn off if the game stutters on start."; on <=> Prefs.performance-launch; toggled(v) => { Prefs.set-bool("performance-launch", v); } }
+        ToggleRow { title: "Use the fast graphics card"; description: "For laptops with two graphics cards."; on <=> Prefs.fast-gpu; toggled(v) => { Prefs.set-bool("fast-gpu", v); } }
+    }
+    Group {
+        title: "Game window";
+        ToggleRow { first: true; title: "Borderless fullscreen"; description: "Instant Alt+Tab. F11 still uses Minecraft's own fullscreen."; on <=> Prefs.borderless; toggled(v) => { Prefs.set-bool("borderless", v); } }
+        ToggleRow { title: "Orbit Client in every instance"; description: "Fabric instances on supported versions."; on <=> Prefs.orbit-everywhere; toggled(v) => { Prefs.set-bool("orbit-everywhere", v); } }
+    }
+    Group {
+        title: "Game settings sync";
+        ToggleRow {
+            first: true; title: "Same game settings in every instance";
+            description: "Video, sound, controls and language follow you between instances.";
+            on <=> Prefs.sync-options; enabled: !Prefs.sync-busy; toggled(v) => { Prefs.set-bool("sync-options", v); }
+        }
+        for p in Prefs.pools: SettingRow {
+            title: p.label + ": " + p.title; description: p.detail;
+        }
+        SettingRow {
+            title: "Start from an instance's settings"; description: "Its current settings become the shared ones.";
+            Button { text: "Choose instance"; icon: "copy"; y: (parent.height - self.height) / 2; enabled: !Prefs.sync-busy; clicked => { Prefs.sync-seed(); } }
+        }
+        SettingRow {
+            title: "Forget shared settings"; description: "Every instance keeps the settings it has now.";
+            Button { text: "Forget"; icon: "trash"; danger: true; y: (parent.height - self.height) / 2; enabled: !Prefs.sync-busy && Prefs.has-shared; clicked => { Prefs.sync-forget(); } }
+        }
+    }
+}
+
+component JavaSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Java for every instance";
+        SettingRow {
+            first: true; title: "Java executable"; description: Prefs.java-path == "" ? "Automatic: the right Java for each Minecraft version." : "Every instance uses this Java.";
+            HorizontalLayout {
+                spacing: 8px;
+                TextField {
+                    width: 260px; y: (parent.height - self.height) / 2; text <=> Prefs.java-path; placeholder: "Automatic"; icon: "terminal";
+                    edited(t) => { Prefs.set-text("java-path", t); }
+                }
+                Button { text: "Browse"; y: (parent.height - self.height) / 2; clicked => { Prefs.java-browse(); } }
+                if Prefs.java-path != "": IconButton { icon: "x"; y: (parent.height - self.height) / 2; clicked => { Prefs.java-path = ""; Prefs.set-text("java-path", ""); } }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            Rectangle { width: 14px; }
+            Text { text: "Found on this computer"; color: Theme.dim; font-size: 13.5px; font-weight: 650; horizontal-stretch: 1; vertical-alignment: center; }
+            IconButton { icon: "refresh"; clicked => { Prefs.java-refresh(); } }
+        }
+        Solid {
+            border-radius: 20px;
+            VerticalLayout {
+            padding-top: 4px; padding-bottom: 4px;
+            if Prefs.java-loading: EmptyState { loading: true; title: "Looking for Java…"; }
+            if !Prefs.java-loading && Prefs.runtimes.length == 0: EmptyState { icon: "terminal"; title: "No Java found"; body: "Orbit downloads the right one when a game needs it, or add one below."; }
+            if !Prefs.java-loading && Prefs.runtimes.length > 0: VerticalLayout {
+                for r[i] in Prefs.runtimes: SettingRow {
+                    first: i == 0;
+                    title: "Java " + r.major + " · " + r.version + (r.vendor != "" ? " · " + r.vendor : "");
+                    description: r.path;
+                    if r.chosen: Text { text: "In use"; color: Theme.text; font-weight: 650; font-size: 12.5px; vertical-alignment: center; }
+                    if !r.chosen: Button { text: "Use"; y: (parent.height - self.height) / 2; clicked => { Prefs.java-use(r.path); } }
+                }
+            }
+            }
+        }
+    }
+    Group {
+        title: "Add a runtime";
+        SettingRow {
+            first: true; title: "Download Java"; description: "Mojang's own Java, kept inside Orbit's data folder.";
+            HorizontalLayout {
+                spacing: 10px;
+                Segmented { y: (parent.height - self.height) / 2; options: Prefs.java-majors; current <=> Prefs.java-major; }
+                Button { text: Prefs.java-installing ? "Installing" : "Install"; icon: "download"; primary: true; busy: Prefs.java-installing; y: (parent.height - self.height) / 2; clicked => { Prefs.java-install(); } }
+            }
+        }
+    }
+}
+
+component AccountsSection inherits VerticalLayout {
+    spacing: 22px;
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout { padding-left: 14px; Text { text: "Minecraft accounts"; color: Theme.dim; font-size: 13.5px; font-weight: 650; } }
+        Solid {
+            border-radius: 20px;
+            VerticalLayout {
+            padding-top: 4px; padding-bottom: 4px;
+            if Accounts.list.length == 0: EmptyState {
+                icon: "user"; title: "No accounts yet"; body: "Sign in with the Microsoft account that owns Minecraft: Java Edition.";
+                Button { text: "Sign in"; icon: "login"; primary: true; clicked => { Accounts.add-account(); } }
+            }
+            if Accounts.list.length > 0: VerticalLayout {
+                for a[i] in Accounts.list: Rectangle {
+                    height: 64px;
+                    if i > 0: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: Theme.line; }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px; spacing: 14px;
+                        Rectangle {
+                            width: 38px; height: 38px; y: 13px; border-radius: 10px; clip: true; background: #ffffff.with-alpha(0.1);
+                            Image { width: 100%; height: 100%; source: a.head; image-rendering: pixelated; }
+                        }
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1;
+                            Text { text: a.name; color: Theme.text; font-size: 14px; font-weight: 650; }
+                            Text { text: a.active ? "Playing as this account" : "Microsoft account"; color: Theme.dim; font-size: 12px; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: end;
+                            if !a.active: Button { text: "Use"; y: 13px; clicked => { Accounts.switch(a.uuid); } }
+                            Button { text: "Sign out"; icon: "logout"; danger: true; y: 13px; clicked => { Accounts.ask-sign-out(a.uuid, a.name); } }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+    if Accounts.list.length > 0: HorizontalLayout {
+        alignment: start;
+        Button { text: "Add account"; icon: "plus"; clicked => { Accounts.add-account(); } }
+    }
+}
+
+component SkinSection inherits VerticalLayout {
+    spacing: 22px;
+    if !Accounts.signed-in: Solid {
+        min-height: 260px;
+        EmptyState {
+            icon: "shirt"; title: "Sign in to change your skin"; body: "Your skin belongs to your Minecraft account.";
+            Button { text: "Sign in"; icon: "login"; primary: true; clicked => { Accounts.add-account(); } }
+        }
+    }
+    if Accounts.signed-in: HorizontalLayout {
+        spacing: 16px;
+        // What you wear now, and what you picked.
+        Solid {
+            width: 220px; height: 330px;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Text { text: Prefs.skin-file != "" ? "New skin" : "Your skin"; color: Theme.dim; font-size: 12.5px; font-weight: 650; horizontal-alignment: center; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if Prefs.skin-loading && Prefs.skin-file == "": Spinner { width: 22px; height: 22px; }
+                    if !Prefs.skin-loading || Prefs.skin-file != "": Image {
+                        height: parent.height; width: parent.height / 2;
+                        source: Prefs.skin-file != "" ? Prefs.skin-file-preview : Prefs.skin-now;
+                        image-rendering: pixelated; image-fit: contain;
+                    }
+                }
+                Text { text: Accounts.name; color: Theme.text; font-weight: 650; horizontal-alignment: center; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 22px; alignment: start;
+            Group {
+                title: "Change skin";
+                SettingRow {
+                    first: true; title: "Skin file"; description: Prefs.skin-file != "" ? Prefs.skin-file : "A 64 × 64 PNG, like the ones from skin sites.";
+                    Button { text: Prefs.skin-file != "" ? "Choose another" : "Choose file"; icon: "image"; y: (parent.height - self.height) / 2; clicked => { Prefs.skin-choose(); } }
+                }
+                SettingRow {
+                    title: "Arm style"; description: "Slim arms are 3 pixels wide, classic arms 4.";
+                    Segmented { y: (parent.height - self.height) / 2; options: ["Classic", "Slim"]; current <=> Prefs.skin-variant; changed(i) => { Prefs.set-number("skin-variant", i); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: start; spacing: 10px;
+                Button {
+                    text: Prefs.skin-uploading ? "Uploading" : "Upload skin"; icon: "upload"; primary: true;
+                    enabled: Prefs.skin-file != ""; busy: Prefs.skin-uploading;
+                    clicked => { Prefs.skin-upload(); }
+                }
+                Button { text: "Reload"; icon: "refresh"; clicked => { Prefs.skin-reload(); } }
+            }
+            if Prefs.skin-error != "": Body { text: Prefs.skin-error; color: Theme.danger; }
+        }
+    }
+}
+
+component AppearanceSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Appearance";
+        ToggleRow {
+            first: true; title: "Reduce motion"; description: "";
+            on <=> Prefs.reduce-motion; toggled(v) => { Prefs.set-bool("reduce-motion", v); }
+        }
+        ToggleRow {
+            title: "Reduce transparency"; description: "";
+            on <=> Prefs.reduce-transparency; toggled(v) => { Prefs.set-bool("reduce-transparency", v); }
+        }
+    }
+    // only on PCs with both built-in graphics and a graphics card
+    if Prefs.gpu-choice: Group {
+        title: "Graphics";
+        SettingRow {
+            first: true; title: "Draw Orbit with";
+            description: Prefs.gpu-now != "" ? "Now using " + Prefs.gpu-now : Prefs.gpu == 1 ? Prefs.gpu-dedicated : Prefs.gpu-integrated;
+            Segmented {
+                y: (parent.height - self.height) / 2; options: ["Integrated", "Dedicated"];
+                current <=> Prefs.gpu; changed(i) => { Prefs.set-number("gpu", i); }
+            }
+        }
+        if Prefs.gpu-restart: SettingRow {
+            title: "Restart Orbit to switch"; description: "";
+            Button { text: "Restart"; y: (parent.height - self.height) / 2; clicked => { Prefs.restart(); } }
+        }
+    }
+}
+
+component StorageSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Orbit's folders";
+        for f[i] in Prefs.folders: SettingRow {
+            first: i == 0; title: f.label; description: f.path;
+            Button { text: "Open"; icon: "folder"; y: (parent.height - self.height) / 2; clicked => { Prefs.reveal(f.id); } }
+        }
+    }
+}
+
+component HelpSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Beta";
+        ToggleRow {
+            first: true; title: "Be a beta tester";
+            description: "Early builds of the launcher and client. Can have bugs.";
+            on <=> Prefs.beta-tester; enabled: !Prefs.beta-busy; toggled(v) => { Prefs.set-bool("beta-tester", v); }
+        }
+    }
+    Group {
+        title: "Report a problem";
+        SettingRow {
+            first: true; title: "Get logs"; description: "Zips them to Downloads, with sign-in tokens removed.";
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Launcher only"; y: (parent.height - self.height) / 2; enabled: !Prefs.logs-busy; clicked => { Prefs.get-logs(false); } }
+                Button { text: "With a game's logs"; icon: "box"; primary: true; busy: Prefs.logs-busy; y: (parent.height - self.height) / 2; clicked => { Prefs.get-logs(true); } }
+            }
+        }
+        SettingRow {
+            title: "Logs folder"; description: "";
+            Button { text: "Open"; icon: "folder"; y: (parent.height - self.height) / 2; clicked => { Prefs.reveal("logs"); } }
+        }
+    }
+}
+
+component AboutSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Orbit Launcher";
+        SettingRow { first: true; title: "Version"; Text { text: Prefs.version; color: Theme.text; font-weight: 650; vertical-alignment: center; } }
+        SettingRow { title: "Platform"; Text { text: Prefs.platform; color: Theme.dim; vertical-alignment: center; } }
+        SettingRow {
+            title: "Releases"; description: "";
+            Button { text: "Open"; icon: "external"; y: (parent.height - self.height) / 2; clicked => { Prefs.open-url("https://github.com/MineArcadeStudio/Orbit-Launcher/releases"); } }
+        }
+    }
+    HorizontalLayout { padding-left: 14px; padding-right: 14px; Body { text: "Free and without ads. Orbit Launcher is MIT-licensed. Not affiliated with Mojang or Microsoft."; } }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <[SectionItem]> sections: [
+        { id: "general", label: "General", icon: "settings" },
+        { id: "game", label: "Game", icon: "zap" },
+        { id: "java", label: "Java", icon: "terminal" },
+        { id: "accounts", label: "Accounts", icon: "users" },
+        { id: "skin", label: "Skin", icon: "shirt" },
+        { id: "appearance", label: "Appearance", icon: "sun" },
+        { id: "storage", label: "Storage", icon: "folder" },
+        { id: "help", label: "Beta and help", icon: "flag" },
+        { id: "about", label: "About", icon: "info" },
+    ];
+    HorizontalLayout {
+        padding: 40px; padding-top: 16px; padding-bottom: 24px; spacing: 28px;
+        VerticalLayout {
+            width: 190px; spacing: 16px;
+            PageTitle { title: "Settings"; }
+            Rectangle {
+                height: nav.preferred-height;
+                nav := VerticalLayout {
+                    padding: 0px; spacing: 0px;
+                    for s in root.sections: SectionButton {
+                        item: s; on: Prefs.section == s.id;
+                        clicked => { Prefs.section = s.id; Prefs.show-section(s.id); }
+                    }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            if !Prefs.loaded: Solid {
+                y: 62px; height: 220px;
+                EmptyState {
+                    loading: Prefs.load-error == ""; icon: "alert";
+                    title: Prefs.load-error == "" ? "Loading settings…" : "Settings couldn't be loaded";
+                    body: Prefs.load-error;
+                }
+            }
+            if Prefs.loaded: Scroll {
+                y: 62px; height: parent.height - 62px;
+                content-height: content.preferred-height + 24px;
+                content := VerticalLayout {
+                    x: 0; width: min(parent.width, 780px);
+                    alignment: start;
+                    if Prefs.section == "general": GeneralSection { }
+                    if Prefs.section == "game": GameSection { }
+                    if Prefs.section == "java": JavaSection { }
+                    if Prefs.section == "accounts": AccountsSection { }
+                    if Prefs.section == "skin": SkinSection { }
+                    if Prefs.section == "appearance": AppearanceSection { }
+                    if Prefs.section == "storage": StorageSection { }
+                    if Prefs.section == "help": HelpSection { }
+                    if Prefs.section == "about": AboutSection { }
+                }
+            }
+        }
+    }
+}
+

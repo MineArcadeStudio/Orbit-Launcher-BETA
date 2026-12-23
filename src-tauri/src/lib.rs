@@ -70,7 +70,7 @@ pub fn run() {
             // into the bundle config.
             let root = app.state::<state::AppState>().paths.root.clone();
             app.asset_protocol_scope().allow_directory(&root, true)?;
-            app.state::<state::AppState>().adopt_orphaned_games(app.handle());
+            app.state::<state::AppState>().adopt_orphaned_games(&state::Host::from(app.handle()));
             log::info!(
                 "Orbit Launcher {} starting on {} ({})",
                 env!("CARGO_PKG_VERSION"),
@@ -208,6 +208,27 @@ pub fn run() {
 /// Convenience for tests and future CLI entry points.
 pub fn paths() -> AppPaths {
     AppPaths::discover()
+}
+
+/// Start-up for a front end without Tauri: the same state as [`run`] and the start-up work that
+/// doesn't need a window (play time of games an earlier run left running). `emit` gets every event
+/// the web UI would. Logging is the caller's to set up: without a `log` logger the launcher's log
+/// lines are dropped, and [`run`]'s logger is a Tauri plugin.
+pub fn native_host(
+    paths: AppPaths,
+    emit: std::sync::Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>,
+) -> error::Result<state::Host> {
+    let _ = std::fs::create_dir_all(paths.root.join("logs"));
+    let state = std::sync::Arc::new(state::AppState::new(paths)?);
+    let host = state::Host::Native { emit, state: state.clone() };
+    state.adopt_orphaned_games(&host);
+    log::info!(
+        "Orbit Launcher {} starting natively on {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    Ok(host)
 }
 
 /// Re-export for integration tests.

@@ -22,7 +22,7 @@ pub struct WorldsOverview {
 }
 
 /// The two directories a world operation touches, resolved from an instance id.
-async fn dirs(state: &State<'_, AppState>, id: &str) -> Result<(PathBuf, PathBuf)> {
+async fn dirs(state: &AppState, id: &str) -> Result<(PathBuf, PathBuf)> {
     let instance = state.instances.read().await.get(id)?.clone();
     Ok((
         game_dir(&state.paths, &instance),
@@ -46,7 +46,7 @@ fn overview(game: &Path, instance_dir: &Path) -> Result<WorldsOverview> {
 /// The game rewrites a world as it plays and again on exit, so zipping one while
 /// it runs can capture a half-written chunk and replacing one would simply be
 /// overwritten when the game saves next.
-async fn ensure_stopped(state: &State<'_, AppState>, id: &str) -> Result<()> {
+async fn ensure_stopped(state: &AppState, id: &str) -> Result<()> {
     if state.is_running(id).await {
         return Err(LauncherError::msg(
             "Minecraft is playing this instance, so its worlds are being written. \
@@ -59,7 +59,12 @@ async fn ensure_stopped(state: &State<'_, AppState>, id: &str) -> Result<()> {
 /// Every world in the instance and every backup Orbit Launcher has taken of them.
 #[tauri::command]
 pub async fn worlds_overview(state: State<'_, AppState>, id: String) -> Result<WorldsOverview> {
-    let (game, instance_dir) = dirs(&state, &id).await?;
+    worlds_overview_with(&state, id).await
+}
+
+/// [`worlds_overview`] without Tauri.
+pub async fn worlds_overview_with(state: &AppState, id: String) -> Result<WorldsOverview> {
+    let (game, instance_dir) = dirs(state, &id).await?;
     overview(&game, &instance_dir)
 }
 
@@ -70,8 +75,13 @@ pub async fn world_backup_create(
     id: String,
     world: String,
 ) -> Result<WorldsOverview> {
-    ensure_stopped(&state, &id).await?;
-    let (game, instance_dir) = dirs(&state, &id).await?;
+    world_backup_create_with(&state, id, world).await
+}
+
+/// [`world_backup_create`] without Tauri.
+pub async fn world_backup_create_with(state: &AppState, id: String, world: String) -> Result<WorldsOverview> {
+    ensure_stopped(state, &id).await?;
+    let (game, instance_dir) = dirs(state, &id).await?;
 
     // A large world takes seconds to deflate; keep it off the async runtime.
     tokio::task::spawn_blocking(move || {
@@ -89,8 +99,13 @@ pub async fn world_backup_restore(
     id: String,
     file: String,
 ) -> Result<Restored> {
-    ensure_stopped(&state, &id).await?;
-    let (game, instance_dir) = dirs(&state, &id).await?;
+    world_backup_restore_with(&state, id, file).await
+}
+
+/// [`world_backup_restore`] without Tauri.
+pub async fn world_backup_restore_with(state: &AppState, id: String, file: String) -> Result<Restored> {
+    ensure_stopped(state, &id).await?;
+    let (game, instance_dir) = dirs(state, &id).await?;
 
     tokio::task::spawn_blocking(move || backups::restore(&game, &instance_dir, &file))
         .await
@@ -104,7 +119,12 @@ pub async fn world_backup_delete(
     id: String,
     file: String,
 ) -> Result<WorldsOverview> {
-    let (game, instance_dir) = dirs(&state, &id).await?;
+    world_backup_delete_with(&state, id, file).await
+}
+
+/// [`world_backup_delete`] without Tauri.
+pub async fn world_backup_delete_with(state: &AppState, id: String, file: String) -> Result<WorldsOverview> {
+    let (game, instance_dir) = dirs(state, &id).await?;
 
     // Deleting a zip the game never opens is safe at any time; it is only the
     // worlds themselves that need the game closed.

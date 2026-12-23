@@ -1,0 +1,264 @@
+// News: Orbit's announcements and the release notes of the launcher and Orbit Client (public GitHub
+// releases), the launcher's own updates and Orbit Client updates. Its overlays: the install
+// confirmation and first-run onboarding.
+import { Theme, Icon, Solid, Button, IconButton, Spinner, EmptyState, PageTitle, Sheet, Scroll } from "theme.slint";
+import { Onboarding, OnboardingSheet } from "onboarding.slint";
+
+export { Onboarding }
+
+// One piece of a post: a heading, a run of text (paragraphs and lists, with bold, links and code) or code.
+export struct NewsBlock { kind: string, text: string, styled: styled-text }
+
+export struct NewsEntry {
+    title: string,
+    date: string,
+    kind: string,
+    url: string,
+    // The first blocks, shown until the card is opened up.
+    preview: [NewsBlock],
+    blocks: [NewsBlock],
+    long: bool,
+    expanded: bool,
+    // a line or two of plain text, for the Play page's carousel
+    summary: string,
+    new: bool,
+}
+
+export global News {
+    in property <[NewsEntry]> entries;
+    // loading | ready | error
+    in property <string> state: "loading";
+    in property <string> error;
+    // Showing what was saved last time because GitHub couldn't be reached.
+    in property <bool> offline;
+    in property <bool> refreshing;
+    callback refresh();
+    callback toggle(int);
+    callback open-url(string);
+
+    // The launcher's own update. launcher-stage: "" (none) | available | downloading | ready | failed
+    in property <string> launcher-stage;
+    in property <string> launcher-version;
+    in property <string> launcher-current;
+    in property <string> launcher-status;
+    in property <float> launcher-progress: -1;
+    callback update-launcher();
+    callback install-launcher();
+    in-out property <bool> confirm-install;
+    in property <bool> installing;
+
+    // Orbit Client updates. client-stage: "" | available | updating
+    in property <string> client-stage;
+    in property <string> client-version;
+    in property <string> client-where;
+    callback update-client();
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    height: 22px;
+    width: ct.preferred-width + 18px;
+    border-radius: 11px;
+    background: strong ? Theme.text : #ffffff.with-alpha(0.1);
+    ct := Text { text: root.text; x: 9px; height: 100%; vertical-alignment: center; font-size: 11.5px; font-weight: 650; color: root.strong ? Theme.ink : Theme.dim; }
+}
+
+component Blocks inherits VerticalLayout {
+    in property <[NewsBlock]> blocks;
+    spacing: 10px;
+    for b in root.blocks: VerticalLayout {
+        if b.kind == "h": Text {
+            text: b.text; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap;
+        }
+        if b.kind == "code": Rectangle {
+            border-radius: 12px; background: #000000.with-alpha(0.28);
+            height: code.preferred-height + 20px;
+            code := Text { x: 12px; y: 10px; width: parent.width - 24px; text: b.text; color: Theme.dim; font-family: "Cascadia Mono"; font-size: 12px; wrap: word-wrap; }
+        }
+        if b.kind == "text": StyledText {
+            text: b.styled;
+            default-color: Theme.dim;
+            default-font-size: 13.5px;
+            link-color: Theme.text;
+            selectable: true;
+            link-clicked(url) => { News.open-url(url); }
+        }
+    }
+}
+
+// A plain text action, underlined on hover.
+component LinkText inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: lt.preferred-width; height: 24px;
+    lt := Text { text: root.text; color: lta.has-hover ? Theme.text : Theme.dim; font-size: 13px; font-weight: 600; vertical-alignment: center; height: parent.height; animate color { duration: Theme.quick; } }
+    Rectangle { y: parent.height - 3px; height: 1px; width: lta.has-hover ? parent.width : 0px; background: Theme.text; animate width { duration: Theme.quick; } }
+    lta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// An update waiting at the top of News: what it is, and one action.
+component UpdateCard inherits Solid {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> body;
+    in property <string> action;
+    in property <bool> busy;
+    in property <float> progress: -1;
+    in property <bool> show-progress;
+    callback act();
+    height: ul.preferred-height;
+    ul := VerticalLayout {
+        padding: 18px; padding-left: 20px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 14px;
+            Rectangle {
+                width: 40px; height: 40px; y: 0; border-radius: 20px; background: #ffffff.with-alpha(0.1);
+                Icon { name: root.icon; width: 18px; height: 18px; x: 11px; y: 11px; }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 2px; horizontal-stretch: 1;
+                Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                Text { text: root.body; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+            }
+            if root.action != "": VerticalLayout {
+                alignment: center; horizontal-stretch: 0;
+                Button { text: root.action; primary: true; icon: "download"; busy: root.busy; clicked => { root.act(); } }
+            }
+        }
+        if root.show-progress: Rectangle {
+            height: 6px; border-radius: 3px; background: #ffffff.with-alpha(0.12); clip: true;
+            if root.progress >= 0: Rectangle {
+                x: 0; height: 100%; border-radius: 3px; width: parent.width * root.progress; background: Theme.text;
+                animate width { duration: 200ms; }
+            }
+            if root.progress < 0: Rectangle {
+                height: 100%; border-radius: 3px; width: parent.width * 0.3; background: Theme.text;
+                x: Theme.reduce-motion ? 0 : (mod(animation-tick() / 1ms, 1400) / 1400 * 1.3 - 0.3) * parent.width;
+            }
+        }
+    }
+}
+
+component NewsCard inherits Solid {
+    in property <NewsEntry> entry;
+    in property <int> index;
+    // comes in a beat after the one before it (those further down are just there)
+    property <bool> on: self.index >= 5;
+    property <float> shown: self.on ? 1 : 0;
+    animate shown { duration: Theme.slow; delay: Theme.reduce-motion ? 0ms : min(root.index, 10) * 35ms; easing: ease-out-back; }
+    // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: !parent.on; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; parent.on = true; } } }
+    opacity: min(1, self.shown * 1.4);
+    transform-scale: (0.95 + 0.05 * self.shown) * 100%;
+    height: cl.preferred-height;
+    cl := VerticalLayout {
+        padding: 22px; padding-top: 18px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            Text { text: root.entry.kind + "  ·  " + root.entry.date; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+            if root.entry.new: Chip { text: "New"; strong: true; }
+        }
+        Text { text: root.entry.title; color: Theme.text; font-family: Theme.display; font-size: 20px; font-weight: 700; wrap: word-wrap; }
+        Blocks { blocks: root.entry.expanded ? root.entry.blocks : root.entry.preview; }
+        HorizontalLayout {
+            spacing: 20px; alignment: start;
+            if root.entry.long: LinkText { text: root.entry.expanded ? "Show less" : "Read more"; clicked => { News.toggle(root.index); } }
+            if root.entry.url != "": LinkText { text: "On GitHub"; clicked => { News.open-url(root.entry.url); } }
+        }
+    }
+}
+
+export component NewsPage inherits Rectangle {
+    VerticalLayout {
+        padding: 40px; padding-top: 16px; padding-bottom: 0px; spacing: 16px;
+        HorizontalLayout {
+            spacing: 12px;
+            PageTitle { title: "News"; subtitle: News.offline ? "Offline. Showing what was saved last time." : ""; horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 0;
+                Button { text: "Refresh"; icon: "refresh"; busy: News.refreshing; clicked => { News.refresh(); } }
+            }
+        }
+        Scroll {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                alignment: center;
+                padding-bottom: 32px;
+                VerticalLayout {
+                    width: min(780px, root.width - 80px);
+                    spacing: 14px; alignment: start;
+                    if News.launcher-stage != "": UpdateCard {
+                        icon: "download";
+                        title: News.launcher-stage == "ready" ? "Orbit Launcher " + News.launcher-version + " is ready to install"
+                            : "Orbit Launcher " + News.launcher-version + " is out";
+                        body: News.launcher-status;
+                        action: News.launcher-stage == "available" ? "Update"
+                            : News.launcher-stage == "ready" ? "Install"
+                            : News.launcher-stage == "failed" ? "Try again" : "";
+                        busy: News.installing;
+                        show-progress: News.launcher-stage == "downloading";
+                        progress: News.launcher-progress;
+                        act => {
+                            if (News.launcher-stage == "ready") { News.confirm-install = true; } else { News.update-launcher(); }
+                        }
+                    }
+                    if News.client-stage != "": UpdateCard {
+                        icon: "zap";
+                        title: "Orbit Client " + News.client-version + " is out";
+                        body: News.client-stage == "updating" ? "Updating " + News.client-where + "…" : "For " + News.client-where + ". It loads the next time you play.";
+                        action: "Update";
+                        busy: News.client-stage == "updating";
+                        show-progress: News.client-stage == "updating";
+                        act => { News.update-client(); }
+                    }
+                    if News.state == "loading" && News.entries.length == 0: Solid {
+                        height: 220px;
+                        EmptyState { loading: true; title: "Loading news"; }
+                    }
+                    if News.state == "error" && News.entries.length == 0: Solid {
+                        height: 240px;
+                        EmptyState {
+                            icon: "alert"; title: "News couldn't load"; body: News.error;
+                            Button { text: "Try again"; icon: "refresh"; busy: News.refreshing; clicked => { News.refresh(); } }
+                        }
+                    }
+                    if News.state == "ready" && News.entries.length == 0: Solid {
+                        height: 220px;
+                        EmptyState { icon: "news"; title: "No news yet"; body: "Releases and announcements show up here."; }
+                    }
+                    // The posts in view first, the rest one by one after, so opening the page never stalls.
+                    posts := VerticalLayout {
+                        property <int> built: 4;
+                        spacing: 0px; alignment: start;
+                        for e[i] in News.entries: VerticalLayout {
+                            padding-bottom: i < posts.built ? 14px : 0px;
+                            if i < posts.built: NewsCard { entry: e; index: i; }
+                        }
+                        Timer { interval: 40ms; running: posts.built < News.entries.length; triggered => { posts.built += 1; } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Above every page: the install confirmation and first-run onboarding.
+export component NewsOverlays inherits Rectangle {
+    if News.confirm-install: Sheet {
+        title: "Install Orbit Launcher " + News.launcher-version + "?";
+        sheet-width: 460px;
+        sheet-height: 230px;
+        close => { if (!News.installing) { News.confirm-install = false; } }
+        Text {
+            text: "Orbit Launcher closes and the installer takes over. Your instances, accounts and settings stay as they are.";
+            color: Theme.dim; wrap: word-wrap; vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Not now"; enabled: !News.installing; clicked => { News.confirm-install = false; } }
+            Button { text: "Install"; primary: true; busy: News.installing; clicked => { News.install-launcher(); } }
+        }
+    }
+    if Onboarding.open: OnboardingSheet { }
+}

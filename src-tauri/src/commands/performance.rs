@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::api::modrinth::ModrinthClient;
-use crate::commands::modrinth::{modrinth_install, modrinth_install_limited};
+use crate::commands::modrinth::{modrinth_install_limited, modrinth_install_with};
 use crate::core::instance::{game_dir, Instance, LoaderKind};
 use crate::error::Result;
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 use LoaderKind::{Fabric, Forge, NeoForge, Quilt};
 
@@ -176,7 +176,7 @@ const AUTO_DEPENDENCIES: &[&str] = &["P7dR8mSH", "9s6osm5g"];
 
 /// Install every mod in `list` marked available. One failing doesn't stop the others. `automatic` installs (at launch,
 /// nobody asked) only take the dependencies in `AUTO_DEPENDENCIES`.
-async fn install_available(app: &AppHandle, state: &State<'_, AppState>, instance_id: &str, list: &mut [PerformanceMod], automatic: bool) {
+async fn install_available(host: &Host, state: &AppState, instance_id: &str, list: &mut [PerformanceMod], automatic: bool) {
     for entry in list.iter_mut().filter(|e| e.state == PerformanceState::Available) {
         // A mod installed a moment ago may have brought this one along as a dependency.
         let already = state
@@ -190,9 +190,9 @@ async fn install_available(app: &AppHandle, state: &State<'_, AppState>, instanc
             continue;
         }
         let result = if automatic {
-            modrinth_install_limited(app.clone(), state.clone(), instance_id.to_string(), entry.project_id.clone(), entry.version_id.clone(), AUTO_DEPENDENCIES).await
+            modrinth_install_limited(host, state, instance_id.to_string(), entry.project_id.clone(), entry.version_id.clone(), AUTO_DEPENDENCIES).await
         } else {
-            modrinth_install(app.clone(), state.clone(), instance_id.to_string(), entry.project_id.clone(), entry.version_id.clone()).await
+            modrinth_install_with(host, state, instance_id.to_string(), entry.project_id.clone(), entry.version_id.clone()).await
         };
         match result {
             Ok(_) => entry.state = PerformanceState::Added,
@@ -227,7 +227,7 @@ pub async fn performance_mods_install(
         return Ok(vec![]);
     }
     let mut list = survey(&state, &instance).await?;
-    install_available(&app, &state, &instance_id, &mut list, false).await;
+    install_available(&Host::from(&app), &state, &instance_id, &mut list, false).await;
     Ok(list)
 }
 
@@ -272,7 +272,7 @@ fn already_tuned(mod_files: &[String], added_by_launcher: &[String]) -> bool {
 
 /// Before an instance starts, with the setting on: add the FPS mods it doesn't have yet. Never stops the
 /// launch; offline, or on a version with none, it plays as it is.
-pub async fn prepare_launch(app: &AppHandle, state: &State<'_, AppState>, id: &str) {
+pub async fn prepare_launch(host: &Host, state: &AppState, id: &str) {
     if !state.settings.read().await.auto_fps {
         return;
     }
@@ -312,7 +312,7 @@ pub async fn prepare_launch(app: &AppHandle, state: &State<'_, AppState>, id: &s
             entry.state = PerformanceState::Unavailable;
         }
     }
-    install_available(app, state, id, &mut list, true).await;
+    install_available(host, state, id, &mut list, true).await;
     for entry in &list {
         match entry.state {
             PerformanceState::Added if !record.added.contains(&entry.project_id) => record.added.push(entry.project_id.clone()),

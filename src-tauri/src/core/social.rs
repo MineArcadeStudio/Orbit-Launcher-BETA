@@ -64,6 +64,23 @@ impl Social {
         path: &str,
         body: Option<String>,
     ) -> Result<Value> {
+        self.send(http, account, reqwest::Method::POST, target, path, body).await
+    }
+
+    /// Any method (GET `/shop/claims`, PUT `/loadout`, ...) on the friends server, signed in as `account`.
+    pub async fn request(&self, http: &reqwest::Client, account: &Account, method: reqwest::Method, path: &str, body: Option<String>) -> Result<Value> {
+        self.send(http, account, method, None, path, body).await
+    }
+
+    async fn send(
+        &self,
+        http: &reqwest::Client,
+        account: &Account,
+        method: reqwest::Method,
+        target: Option<&str>,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<Value> {
         #[cfg(debug_assertions)]
         let test_server = std::env::var("ORBIT_SOCIAL_SERVER").ok();
         #[cfg(debug_assertions)]
@@ -73,10 +90,11 @@ impl Social {
         for attempt in 0..2 {
             let token = self.token(http, server, account).await?;
             let mut request = http
-                .post(format!("{}{path}", target.unwrap_or(server)))
+                .request(method.clone(), format!("{}{path}", target.unwrap_or(server)))
                 .timeout(Duration::from_secs(10))
                 .bearer_auth(&token)
-                .header("Content-Type", "text/plain; charset=utf-8");
+                // Orbit Client sends its loadout as JSON; the friends routes take plain text.
+                .header("Content-Type", if method == reqwest::Method::PUT { "application/json" } else { "text/plain; charset=utf-8" });
             if let Some(body) = &body {
                 request = request.body(body.clone());
             }

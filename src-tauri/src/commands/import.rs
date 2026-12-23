@@ -15,7 +15,7 @@ use crate::core::import::{self, ImportCandidate, ImportScan, ImportSource};
 use crate::core::instance::{game_dir, Instance, LoaderKind};
 use crate::core::{java, minecraft};
 use crate::error::{LauncherError, Result};
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 /// Payload the import dialog sends back for each instance it wants Orbit Launcher to
 /// copy in.
@@ -64,6 +64,11 @@ pub struct ImportOutcome {
 /// metadata is read.
 #[tauri::command]
 pub async fn import_scan(state: State<'_, AppState>) -> Result<ImportScan> {
+    import_scan_with(&state).await
+}
+
+/// [`import_scan`] for any host.
+pub async fn import_scan_with(state: &AppState) -> Result<ImportScan> {
     let result = tokio::task::spawn_blocking(import::scan).await;
     let mut scan = result.map_err(|_| LauncherError::msg("The scan was cancelled."))?;
 
@@ -123,11 +128,16 @@ pub async fn import_instances(
     state: State<'_, AppState>,
     requests: Vec<ImportRequest>,
 ) -> Result<ImportOutcome> {
+    import_instances_with(&Host::from(&app), &state, requests).await
+}
+
+/// [`import_instances`] for any host.
+pub async fn import_instances_with(host: &Host, state: &AppState, requests: Vec<ImportRequest>) -> Result<ImportOutcome> {
     let mut imported = Vec::new();
     let mut failed = Vec::new();
 
     for request in requests {
-        match import_one(&app, &state, request.clone()).await {
+        match import_one(host, state, request.clone()).await {
             Ok(instance) => imported.push(instance),
             Err(error) => failed.push(ImportFailure {
                 name: request.name,
@@ -143,8 +153,8 @@ pub async fn import_instances(
 /// Import a single request, returning the newly created instance on success.
 /// On failure, any files that were copied are rolled back.
 async fn import_one(
-    app: &AppHandle,
-    state: &State<'_, AppState>,
+    host: &Host,
+    state: &AppState,
     request: ImportRequest,
 ) -> Result<Instance> {
     let name = request.name.trim();
@@ -177,7 +187,7 @@ async fn import_one(
     // Create the instance directory structure before copying. Any failure
     // from here on removes the folder again, along with whatever was copied.
     let new_dir = NewInstanceDir::create(state, &instance)?;
-    let result = set_up(app, state, request, &mut instance, &from).await;
+    let result = set_up(host, state, request, &mut instance, &from).await;
     new_dir.keep_if_ok(result)?;
 
     // Persist the new instance.
@@ -197,8 +207,8 @@ async fn import_one(
 /// Fill a freshly created instance folder: icon, the copied game files, and
 /// the loader.
 async fn set_up(
-    app: &AppHandle,
-    state: &State<'_, AppState>,
+    host: &Host,
+    state: &AppState,
     request: ImportRequest,
     instance: &mut Instance,
     from: &Path,
@@ -217,7 +227,7 @@ async fn set_up(
     );
 
     // Copy the player's game files into the new instance.
-    import::copy_game_folder(from, &game_dir_path, request.source, state.sink(app))?;
+    import::copy_game_folder(from, &game_dir_path, request.source, state.sink(host))?;
 
     // Install the loader. The latest stable is used when the source did not pin
     // a specific build. For Fabric/Quilt the install is lightweight; for
@@ -252,7 +262,7 @@ async fn set_up(
         // the install can proceed. Fabric/Quilt do not need an explicit path.
         let java_path = match instance.loader {
             LoaderKind::Forge | LoaderKind::NeoForge => {
-                java::for_installer(&state.http, &state.paths, state.sink(app)).await?.as_path()
+                java::for_installer(&state.http, &state.paths, state.sink(host)).await?.as_path()
             }
             _ => PathBuf::from("java"),
         };
@@ -267,7 +277,7 @@ async fn set_up(
             &instance.game_version,
             &loader_version,
             &java_path,
-            state.sink(app),
+            state.sink(host),
         )
         .await
         {

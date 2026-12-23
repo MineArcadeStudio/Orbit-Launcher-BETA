@@ -1,0 +1,696 @@
+// Friends: the sidebar on the Play page, and the Friends page (chats, requests, groups), plus the sheets and
+// the Party Chat call layer drawn above every page.
+import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, EmptyState, PageTitle, Sheet, Spinner, Scroll } from "theme.slint";
+import { Nav } from "shell.slint";
+import { Accounts } from "account.slint";
+import { CallLayer } from "party.slint";
+export { Party, CallMember, CallInvite } from "party.slint";
+
+export struct Friend { uuid: string, name: string, status: string, online: bool, head: image, unread: int, shown: bool, in-call: bool, can-join: bool }
+// Requests, sent requests, blocked players, and people to pick for a group.
+export struct Person { uuid: string, name: string, head: image, on: bool }
+export struct GroupItem { id: string, name: string, sub: string, unread: int, head-a: image, head-b: image, shown: bool }
+// kind: text | gif | join | note. name: shown on the first of a run of someone else's messages in a group.
+export struct ChatMsg { mine: bool, name: string, text: string, time: string, kind: string, gif: image, gif-w: float, gif-h: float, gap: bool }
+export struct GifItem { id: string, image: image }
+
+export global Social {
+    // ---- the sidebar (Play page) and the friends list ----
+    in property <[Friend]> friends;
+    in property <int> online-count;
+    in property <bool> signed-in;
+    in property <bool> loaded;
+    in property <string> note: "Loading friends…";
+    in property <bool> can-call: true;
+    // Incoming friend requests (the badge on + and the Friends tab).
+    in property <int> requests;
+    callback filter(string);
+    callback call(string);
+    callback chat(string);
+    callback join(string);
+    callback add-friend();
+
+    // ---- the Friends page ----
+    in property <[Person]> incoming;
+    in property <[Person]> outgoing;
+    in property <[Person]> blocked;
+    in property <[GroupItem]> groups;
+    in property <string> groups-note;
+    in property <bool> groups-loaded;
+    in property <string> error;
+    // What's open on the right: "friend" or "group" (sel-id says which), or "".
+    in property <string> sel-kind;
+    in property <string> sel-id;
+    in property <string> chat-name;
+    in property <string> chat-status;
+    in property <image> chat-head;
+    in property <image> chat-head-b;
+    in property <bool> chat-online;
+    // call | invite | ringing | in-call | "" (no calls)
+    in property <string> chat-call;
+    // join | ask | asked | ""
+    in property <string> chat-join;
+    // asked (they asked to join you) | invite (they let you in) | ""
+    in property <string> join-banner;
+    in property <bool> chat-owner;
+    in property <int> chat-max: 256;
+    in property <[ChatMsg]> messages;
+    in property <string> chat-hello;
+    in property <bool> sending;
+    // Bumped when another chat opens: jump to its newest message and focus the field.
+    in property <int> chat-seq;
+    // Bumped after new messages are laid out: keeps the list at the newest one if it was there.
+    in property <int> scroll-tick;
+    in-out property <string> draft;
+    callback select-friend(string);
+    callback select-group(string);
+    callback send(string);
+    callback accept(string);
+    callback decline(string);
+    callback cancel-request(string);
+    callback unblock(string);
+    callback chat-action(string);
+
+    // ---- GIFs ----
+    in-out property <bool> gif-open;
+    in property <[GifItem]> gifs;
+    in property <string> gif-note;
+    in property <bool> gif-loading;
+    callback gif-toggle();
+    callback gif-search(string);
+    callback gif-more();
+    callback gif-pick(string);
+
+    // ---- sheets: "" | add | confirm | new-group | add-member | rename | members ----
+    in-out property <string> sheet;
+    in property <string> confirm-title;
+    in property <string> confirm-body;
+    in property <string> confirm-label;
+    in property <bool> busy;
+    in property <[Person]> picks;
+    in-out property <string> sheet-text;
+    callback request(string);
+    callback confirm();
+    callback toggle-pick(string);
+    callback create-group(string);
+    callback add-member(string);
+    callback rename-group(string);
+    callback remove-member(string);
+    callback close-sheet();
+    callback open-sheet(string);
+}
+
+export component FriendsSidebar inherits Glass {
+    // tucks the sidebar away (the Play page shows a Friends button instead)
+    callback tuck();
+    border-radius: 26px;
+    VerticalLayout {
+        padding: 14px; padding-top: 16px; spacing: 4px;
+        HorizontalLayout {
+            padding-left: 6px; padding-bottom: 8px; spacing: 8px; height: 42px;
+            Text { text: "Friends"; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+            Text { text: Social.online-count > 0 ? Social.online-count + " online" : ""; color: Theme.dim; font-weight: 600; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            RoundButton { icon: "right"; y: 2px; clicked => { root.tuck(); } }
+            RoundButton { icon: "plus"; y: 2px; badge: Social.requests; clicked => { Social.add-friend(); } }
+        }
+        if Social.friends.length > 0: TextField { placeholder: "Find a friend"; icon: "search"; edited(t) => { Social.filter(t); } }
+        if Social.friends.length == 0: VerticalLayout {
+            vertical-stretch: 1; alignment: center; spacing: 10px; padding-bottom: 40px;
+            HorizontalLayout { alignment: center; Icon { name: Social.signed-in ? "users" : "user"; width: 26px; height: 26px; stroke: Theme.faint; } }
+            Text { text: Social.note; color: Theme.dim; wrap: word-wrap; horizontal-alignment: center; font-size: 13px; }
+            if !Social.signed-in && Social.loaded: HorizontalLayout { alignment: center; Button { text: "Sign in"; primary: true; clicked => { Accounts.open-menu(); } } }
+        }
+        if Social.friends.length > 0: Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start; spacing: 2px; padding-top: 6px;
+                for f in Social.friends: Rectangle {
+                    height: f.shown ? 46px : 0px;
+                    visible: f.shown;
+                    border-radius: 16px;
+                    background: rta.has-hover ? #ffffff.with-alpha(0.09) : transparent;
+                    animate background { duration: Theme.quick; }
+                    opacity: f.online ? 1 : 0.5;
+                    rta := TouchArea { double-clicked => { Social.chat(f.uuid); } }
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 6px; spacing: 10px;
+                        Rectangle {
+                            width: 30px; height: 30px; y: 8px; border-radius: 15px; clip: true; background: #ffffff.with-alpha(0.1);
+                            Image { width: 100%; height: 100%; source: f.head; image-rendering: pixelated; }
+                        }
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1;
+                            Text { text: f.name; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                            HorizontalLayout {
+                                spacing: 5px; alignment: start;
+                                Rectangle { width: 7px; height: 7px; y: 5px; border-radius: 4px; background: f.online ? Theme.text : #888; }
+                                Text { text: f.in-call ? "In your call" : f.status; color: Theme.dim; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                        if f.can-join: IconButton { icon: "login"; y: 8px; clicked => { Social.join(f.uuid); } }
+                        if f.online && Social.can-call && !f.in-call: IconButton { icon: "phone"; y: 8px; clicked => { Social.call(f.uuid); } }
+                        IconButton { icon: "chat"; y: 8px; badge: f.unread; clicked => { Social.chat(f.uuid); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the Friends page
+
+component Head inherits Rectangle {
+    in property <image> source;
+    in property <length> size: 32px;
+    in property <bool> dot;
+    in property <bool> dot-on;
+    width: size;
+    height: size;
+    Rectangle {
+        border-radius: root.size / 2; clip: true; background: #ffffff.with-alpha(0.1);
+        Image { width: 100%; height: 100%; source: root.source; image-rendering: pixelated; }
+    }
+    if root.dot: Rectangle {
+        x: root.size - 10px; y: root.size - 10px; width: 11px; height: 11px; border-radius: 5.5px;
+        background: root.dot-on ? Theme.text : #6b6e75; border-width: 2px; border-color: #24262c;
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <int> count;
+    width: max(18px, bt.preferred-width + 10px);
+    height: 18px;
+    border-radius: 9px;
+    background: Theme.text;
+    bt := Text { text: root.count > 99 ? "99+" : root.count; color: Theme.ink; font-size: 10.5px; font-weight: 750; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+}
+
+component Section inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> trail;
+    padding-left: 8px; padding-right: 4px; padding-top: 12px; height: 40px; spacing: 6px;
+    Text { text: root.title; color: Theme.dim; font-size: 12.5px; font-weight: 700; vertical-alignment: center; }
+    Text { text: root.trail; color: Theme.faint; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+    @children
+}
+
+// A small capsule button for rows (Accept, Unblock, Cancel).
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked;
+    height: 28px;
+    width: pt.preferred-width + 24px;
+    border-radius: 14px;
+    background: primary ? (pa.has-hover ? #ffffff : #eef0f3) : pa.has-hover ? #ffffff.with-alpha(0.16) : #ffffff.with-alpha(0.09);
+    animate background { duration: Theme.quick; }
+    pt := Text { text: root.text; color: root.primary ? Theme.ink : Theme.text; font-size: 12.5px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+    pa := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component Row inherits Rectangle {
+    in property <bool> selected;
+    in property <bool> clickable: true;
+    callback clicked;
+    height: 52px;
+    border-radius: 16px;
+    background: selected ? #ffffff.with-alpha(0.16) : clickable && ta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+    animate background { duration: Theme.quick; }
+    ta := TouchArea { enabled: root.clickable; clicked => { root.clicked(); } mouse-cursor: root.clickable ? pointer : default; }
+    HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 10px; @children }
+}
+
+component List inherits Glass {
+    property <string> search;
+    property <bool> show-blocked;
+    border-radius: 26px;
+    VerticalLayout {
+        padding: 12px; padding-top: 14px; spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            TextField { placeholder: "Search"; icon: "search"; edited(t) => { root.search = t; Social.filter(t); } }
+            RoundButton { icon: "plus"; y: 2px; clicked => { Social.open-sheet("add"); } }
+        }
+        Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start; spacing: 2px; padding-bottom: 8px;
+                // Requests to you, and yours that are waiting.
+                if Social.incoming.length > 0 || Social.outgoing.length > 0: Section { title: "Requests"; trail: Social.incoming.length > 0 ? Social.incoming.length : ""; }
+                for p in Social.incoming: Row {
+                    clickable: false;
+                    Head { source: p.head; y: 10px; }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: p.name; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                        Text { text: "Wants to be friends"; color: Theme.dim; font-size: 12px; overflow: elide; }
+                    }
+                    Pill { text: "Accept"; primary: true; y: 12px; clicked => { Social.accept(p.uuid); } }
+                    IconButton { icon: "x"; y: 11px; clicked => { Social.decline(p.uuid); } }
+                }
+                for p in Social.outgoing: Row {
+                    clickable: false;
+                    opacity: 0.8;
+                    Head { source: p.head; y: 10px; }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: p.name; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                        Text { text: "Request sent"; color: Theme.dim; font-size: 12px; overflow: elide; }
+                    }
+                    Pill { text: "Cancel"; y: 12px; clicked => { Social.cancel-request(p.uuid); } }
+                }
+
+                Section {
+                    title: "Groups";
+                    IconButton { icon: "plus"; y: 8px; clicked => { Social.open-sheet("new-group"); } }
+                }
+                if Social.groups.length == 0: HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px;
+                    Text { text: Social.groups-note; color: Theme.faint; font-size: 12.5px; wrap: word-wrap; }
+                }
+                for g in Social.groups: Row {
+                    height: g.shown ? 52px : 0px;
+                    visible: g.shown;
+                    selected: Social.sel-kind == "group" && Social.sel-id == g.id;
+                    clicked => { Social.select-group(g.id); }
+                    Rectangle {
+                        width: 34px;
+                        Head { source: g.head-b; size: 24px; x: 10px; y: 8px; }
+                        Head { source: g.head-a; size: 24px; x: 0px; y: 20px; }
+                    }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: g.name; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                        Text { text: g.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+                    }
+                    if g.unread > 0: Badge { count: g.unread; y: 17px; }
+                }
+
+                Section { title: "Friends"; trail: Social.online-count > 0 ? Social.online-count + " online" : ""; }
+                if Social.friends.length == 0: HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px;
+                    Text {
+                        text: Social.loaded ? "No friends yet. Add someone by their Minecraft name with +." : "Loading friends…";
+                        color: Theme.faint; font-size: 12.5px; wrap: word-wrap;
+                    }
+                }
+                for f in Social.friends: Row {
+                    height: f.shown ? 52px : 0px;
+                    visible: f.shown;
+                    selected: Social.sel-kind == "friend" && Social.sel-id == f.uuid;
+                    clicked => { Social.select-friend(f.uuid); }
+                    Head { source: f.head; y: 10px; dot: true; dot-on: f.online; opacity: f.online ? 1 : 0.6; }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: f.name; color: f.online ? Theme.text : Theme.dim; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                        Text { text: f.in-call ? "In your call" : f.status; color: Theme.dim; font-size: 12px; overflow: elide; }
+                    }
+                    if f.unread > 0: Badge { count: f.unread; y: 17px; }
+                }
+
+                if Social.blocked.length > 0: Section {
+                    title: "Blocked"; trail: Social.blocked.length;
+                    IconButton { icon: root.show-blocked ? "up" : "down"; y: 8px; clicked => { root.show-blocked = !root.show-blocked; } }
+                }
+                if root.show-blocked: VerticalLayout {
+                    spacing: 2px;
+                    for p in Social.blocked: Row {
+                        clickable: false;
+                        Head { source: p.head; y: 10px; opacity: 0.6; }
+                        Text { text: p.name; color: Theme.dim; font-size: 13.5px; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        Pill { text: "Unblock"; y: 12px; clicked => { Social.unblock(p.uuid); } }
+                    }
+                }
+            }
+        }
+        if Social.error != "": Text { text: Social.error; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+    }
+}
+
+component Bubble inherits HorizontalLayout {
+    in property <ChatMsg> m;
+    in property <length> max-bubble;
+    alignment: m.kind == "note" ? center : m.mine ? end : start;
+    padding-top: m.gap ? 14px : 4px;
+    Rectangle {
+        max-width: root.max-bubble;
+        border-radius: 18px;
+        background: root.m.kind == "note" ? transparent : root.m.kind == "join" ? #ffffff.with-alpha(0.05) : root.m.mine ? #eef0f3 : #ffffff.with-alpha(0.09);
+        border-width: root.m.kind == "join" ? 1px : 0px;
+        border-color: #ffffff.with-alpha(0.16);
+        VerticalLayout {
+            padding: root.m.kind == "gif" ? 6px : 10px; padding-left: root.m.kind == "gif" ? 6px : 14px; padding-right: root.m.kind == "gif" ? 6px : 14px;
+            spacing: 3px;
+            if root.m.name != "": Text { text: root.m.name; color: Theme.dim; font-size: 12px; font-weight: 700; }
+            if root.m.kind == "text": Text {
+                text: root.m.text; wrap: word-wrap; font-size: 13.5px;
+                color: root.m.mine ? Theme.ink : Theme.text;
+            }
+            if root.m.kind == "note": Text { text: root.m.text; color: Theme.faint; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
+            if root.m.kind == "join": HorizontalLayout {
+                spacing: 8px;
+                Icon { name: "login"; width: 15px; height: 15px; y: 2px; stroke: Theme.dim; }
+                Text { text: root.m.text; color: Theme.text; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+            }
+            if root.m.kind == "gif": Rectangle {
+                width: root.m.gif-w * 1px; height: root.m.gif-h * 1px; border-radius: 13px; clip: true;
+                background: #ffffff.with-alpha(0.06);
+                Image { width: 100%; height: 100%; source: root.m.gif; image-fit: cover; }
+                if root.m.text != "": Text { text: root.m.text; color: Theme.dim; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+            }
+            if root.m.time != "": Text {
+                text: root.m.time; font-size: 11px;
+                color: root.m.mine && root.m.kind == "text" ? Theme.ink.with-alpha(0.5) : Theme.faint;
+                horizontal-alignment: root.m.mine ? right : left;
+            }
+        }
+    }
+}
+
+component GifPicker inherits Glass {
+    width: 360px;
+    height: 400px;
+    border-radius: 24px;
+    property <length> cell: (self.width - 24px - 12px) / 3;
+    TouchArea { }
+    VerticalLayout {
+        padding: 12px; spacing: 10px;
+        TextField { placeholder: "Search GIFs"; icon: "search"; accepted(t) => { Social.gif-search(t); } edited(t) => { Social.gif-search(t); } }
+        Rectangle {
+            vertical-stretch: 1;
+            if Social.gifs.length == 0: EmptyState {
+                width: parent.width; height: parent.height;
+                loading: Social.gif-loading;
+                icon: "image";
+                title: Social.gif-loading ? "Loading GIFs…" : Social.gif-note;
+            }
+            gf := Scroll {
+                content-height: ceil(Social.gifs.length / 3) * (root.cell + 6px);
+                changed content-y => {
+                    if (self.content-height > self.height && -self.content-y > self.content-height - self.height - 120px) { Social.gif-more(); }
+                }
+                for g[i] in Social.gifs: Rectangle {
+                    x: mod(i, 3) * (root.cell + 6px); y: floor(i / 3) * (root.cell + 6px);
+                    width: root.cell; height: root.cell; border-radius: 12px; clip: true;
+                    background: #ffffff.with-alpha(0.06);
+                    Image { width: 100%; height: 100%; source: g.image; image-fit: cover; }
+                    Rectangle { background: gta.has-hover ? #ffffff.with-alpha(0.14) : transparent; animate background { duration: Theme.quick; } }
+                    gta := TouchArea { clicked => { Social.gif-pick(g.id); } mouse-cursor: pointer; }
+                }
+            }
+        }
+        HorizontalLayout {
+            Text { text: "Family-friendly GIFs"; color: Theme.dim; font-size: 11.5px; horizontal-stretch: 1; }
+            Text { text: "Powered by GIPHY"; color: Theme.faint; font-size: 11.5px; }
+        }
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> danger;
+    callback clicked;
+    height: 38px;
+    border-radius: 13px;
+    background: ta.has-hover ? (danger ? Theme.danger.with-alpha(0.16) : #ffffff.with-alpha(0.1)) : transparent;
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 12px; spacing: 10px;
+        Icon { name: root.icon; width: 15px; height: 15px; y: (parent.height - self.height) / 2; stroke: root.danger ? Theme.danger : Theme.dim; }
+        Text { text: root.text; color: root.danger ? Theme.danger : Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component Chat inherits Solid {
+    property <bool> menu;
+    border-radius: 22px;
+    clip: true;
+    if Social.sel-kind == "": EmptyState {
+        width: parent.width; height: parent.height;
+        icon: "chat";
+        title: Social.friends.length > 0 || Social.groups.length > 0 ? "Pick a friend or a group to chat" : "Chats show up here";
+        body: "Messages are shared with Orbit Client, on every device you sign in on.";
+    }
+    if Social.sel-kind != "": VerticalLayout {
+        // ---- header ----
+        HorizontalLayout {
+            padding: 14px; padding-left: 18px; spacing: 12px; height: 68px;
+            if Social.sel-kind == "friend": Head { source: Social.chat-head; size: 40px; y: (parent.height - 40px) / 2; dot: true; dot-on: Social.chat-online; }
+            if Social.sel-kind == "group": Rectangle {
+                width: 46px;
+                Head { source: Social.chat-head-b; size: 30px; x: 14px; y: 0px; }
+                Head { source: Social.chat-head; size: 30px; x: 0px; y: 12px; }
+            }
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1;
+                Text { text: Social.chat-name; color: Theme.text; font-size: 16px; font-weight: 700; overflow: elide; }
+                Text { text: Social.chat-status; color: Theme.dim; font-size: 12.5px; overflow: elide; }
+            }
+            if Social.chat-join == "join": Button { horizontal-stretch: 0; text: "Join"; icon: "login"; primary: true; clicked => { Social.chat-action("join"); } }
+            if Social.chat-join == "ask": Button { horizontal-stretch: 0; text: "Ask to join"; icon: "login"; clicked => { Social.chat-action("ask"); } }
+            if Social.chat-join == "asked": Button { horizontal-stretch: 0; text: "Asked"; icon: "login"; enabled: false; }
+            if Social.chat-call == "call" || Social.chat-call == "invite": Button {
+                horizontal-stretch: 0;
+                text: Social.chat-call == "invite" ? "Invite to call" : Social.sel-kind == "group" ? "Call group" : "Call";
+                icon: "phone";
+                clicked => { Social.chat-action("call"); }
+            }
+            if Social.chat-call == "ringing": Button { horizontal-stretch: 0; text: "Ringing"; icon: "phone"; enabled: false; }
+            if Social.chat-call == "in-call": Button { horizontal-stretch: 0; text: "In call"; icon: "phone"; enabled: false; }
+            Rectangle {
+                width: 38px;
+                Rectangle {
+                    y: 0px; width: 38px; height: 38px; border-radius: 19px;
+                    background: root.menu || mta.has-hover ? #ffffff.with-alpha(0.14) : #ffffff.with-alpha(0.07);
+                    for d in 3: Rectangle { x: 17.5px; y: 11.5px + d * 6px; width: 3px; height: 3px; border-radius: 1.5px; background: Theme.text; }
+                    mta := TouchArea { clicked => { root.menu = !root.menu; } mouse-cursor: pointer; }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        // ---- messages ----
+        Rectangle {
+            vertical-stretch: 1;
+            if Social.messages.length == 0: EmptyState { width: parent.width; height: parent.height; icon: "chat"; title: Social.chat-hello; }
+            msgs := Scroll {
+                property <bool> stick: true;
+                property <int> seq: Social.chat-seq;
+                property <int> tick: Social.scroll-tick;
+                changed tick => { if (self.stick) { self.content-y = min(0px, self.height - self.content-height); } }
+                changed seq => { self.stick = true; self.content-y = min(0px, self.height - self.content-height); input.focus-input(); }
+                changed content-height => { if (self.stick) { self.content-y = min(0px, self.height - self.content-height); } }
+                changed height => { if (self.stick) { self.content-y = min(0px, self.height - self.content-height); } }
+                changed content-y => { self.stick = self.content-y <= self.height - self.content-height + 40px; }
+                // The scroll height comes from the messages themselves; short chats still sit at the bottom.
+                content-height: max(self.height, col.preferred-height);
+                col := VerticalLayout {
+                    alignment: end;
+                    padding: 18px; padding-top: 12px; padding-bottom: 12px; spacing: 0px;
+                    height: msgs.content-height;
+                    for m in Social.messages: Bubble { m: m; max-bubble: min(460px, msgs.width * 0.72); }
+                }
+            }
+        }
+        // ---- Ask to join ----
+        if Social.join-banner != "": Rectangle {
+            height: 56px;
+            Rectangle {
+                x: 14px; width: parent.width - 28px; height: 48px; border-radius: 18px; background: #ffffff.with-alpha(0.07);
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 6px; spacing: 8px;
+                    Icon { name: "login"; width: 15px; height: 15px; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+                    Text {
+                        text: Social.join-banner == "asked" ? Social.chat-name + " wants to join you" : Social.chat-name + " said yes: join their server";
+                        color: Theme.text; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                    }
+                    if Social.join-banner == "asked": Button { height: 36px; y: 6px; text: "Not now"; clicked => { Social.chat-action("not-now"); } }
+                    if Social.join-banner == "asked": Button { height: 36px; y: 6px; text: "Let in"; primary: true; clicked => { Social.chat-action("let-in"); } }
+                    if Social.join-banner == "invite": Button { height: 36px; y: 6px; text: "Join"; icon: "login"; primary: true; clicked => { Social.chat-action("join-invite"); } }
+                }
+            }
+        }
+        // ---- the send field ----
+        HorizontalLayout {
+            padding: 14px; padding-top: 8px; spacing: 8px;
+            input := TextField {
+                placeholder: "Message " + Social.chat-name;
+                text <=> Social.draft;
+                accepted(t) => { Social.send(t); }
+            }
+            Button { horizontal-stretch: 0; text: "GIF"; clicked => { Social.gif-toggle(); } }
+            Button { horizontal-stretch: 0; text: "Send"; primary: true; busy: Social.sending; enabled: Social.draft != ""; clicked => { Social.send(Social.draft); } }
+        }
+    }
+    // the ... menu
+    if root.menu && Social.sel-kind != "": Rectangle {
+        TouchArea { clicked => { root.menu = false; } }
+        Glass {
+            x: parent.width - self.width - 14px; y: 60px; width: 220px; height: ml.preferred-height;
+            border-radius: 20px;
+            ml := VerticalLayout {
+                padding: 6px; spacing: 2px;
+                if Social.sel-kind == "friend": MenuItem { text: "Remove friend"; icon: "user"; clicked => { root.menu = false; Social.chat-action("remove"); } }
+                if Social.sel-kind == "friend": MenuItem { text: "Block"; icon: "x"; danger: true; clicked => { root.menu = false; Social.chat-action("block"); } }
+                if Social.sel-kind == "group": MenuItem { text: "Add people"; icon: "plus"; clicked => { root.menu = false; Social.chat-action("add-people"); } }
+                if Social.sel-kind == "group": MenuItem { text: "Rename group"; icon: "edit"; clicked => { root.menu = false; Social.chat-action("rename"); } }
+                if Social.sel-kind == "group" && Social.chat-owner: MenuItem { text: "Remove someone"; icon: "user"; clicked => { root.menu = false; Social.chat-action("members"); } }
+                if Social.sel-kind == "group": MenuItem { text: "Leave group"; icon: "logout"; danger: true; clicked => { root.menu = false; Social.chat-action("leave"); } }
+            }
+        }
+    }
+    if Social.gif-open && Social.sel-kind != "": Rectangle {
+        TouchArea { clicked => { Social.gif-open = false; } }
+        GifPicker { x: parent.width - self.width - 14px; y: parent.height - self.height - 62px; }
+    }
+}
+
+// The list is glass, so it's placed by hand (glass inside a layout would size itself by the world picture).
+export component FriendsPage inherits Rectangle {
+    property <length> top: 16px + title.preferred-height + 16px;
+    property <length> side: 40px;
+    property <length> list-w: clamp((root.width - 2 * side) * 0.3, 270px, 330px);
+    property <length> body-h: root.height - top - 24px;
+    title := PageTitle { x: root.side; y: 16px; width: root.width - 2 * root.side; title: "Friends"; }
+    if !Social.signed-in && Social.loaded: Solid {
+        x: root.side; y: root.top; width: root.width - 2 * root.side; height: root.body-h;
+        EmptyState {
+            width: parent.width; height: parent.height;
+            icon: "user";
+            title: "Sign in to see your friends";
+            body: "Friends, chats and calls are shared with Orbit Client.";
+            Button { text: "Sign in"; primary: true; clicked => { Accounts.open-menu(); } }
+        }
+    }
+    if Social.signed-in || !Social.loaded: List { x: root.side; y: root.top; width: root.list-w; height: root.body-h; }
+    if Social.signed-in || !Social.loaded: Chat {
+        x: root.side + root.list-w + 16px; y: root.top;
+        width: root.width - 2 * root.side - root.list-w - 16px; height: root.body-h;
+    }
+}
+
+// ---------------------------------------------------------------- sheets and calls, above every page
+
+component PickRow inherits Rectangle {
+    in property <Person> p;
+    in property <string> trail;
+    callback clicked;
+    height: 48px;
+    border-radius: 15px;
+    background: ta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 10px; spacing: 12px;
+        Head { source: root.p.head; y: 8px; }
+        Text { text: root.p.name; color: Theme.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        if root.trail != "": Text { text: root.trail; color: Theme.dim; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+        if root.trail == "": Rectangle {
+            width: 22px; height: 22px; y: 13px; border-radius: 11px;
+            background: root.p.on ? Theme.text : transparent;
+            border-width: root.p.on ? 0px : 1.5px; border-color: #ffffff.with-alpha(0.4);
+            if root.p.on: Icon { name: "check"; width: 14px; height: 14px; x: 4px; y: 4px; stroke: Theme.ink; stroke-width: 2.4px; }
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+export component SocialOverlays inherits Rectangle {
+    CallLayer { }
+    if Social.sheet == "add": Sheet {
+        title: "Add a friend";
+        sheet-width: 440px; sheet-height: 236px;
+        close => { Social.close-sheet(); }
+        Text { text: "Their Minecraft name. They accept in Orbit Client or the launcher."; color: Theme.dim; wrap: word-wrap; }
+        name := TextField {
+            placeholder: "Minecraft name"; icon: "user";
+            text <=> Social.sheet-text;
+            accepted(t) => { Social.request(t); }
+            init => { self.focus-input(); }
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Cancel"; clicked => { Social.close-sheet(); } }
+            Button { text: "Send request"; primary: true; busy: Social.busy; enabled: Social.sheet-text != ""; clicked => { Social.request(Social.sheet-text); } }
+        }
+    }
+    if Social.sheet == "confirm": Sheet {
+        title: Social.confirm-title;
+        sheet-width: 440px; sheet-height: 210px;
+        close => { Social.close-sheet(); }
+        Text { text: Social.confirm-body; color: Theme.dim; wrap: word-wrap; vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Cancel"; clicked => { Social.close-sheet(); } }
+            Button { text: Social.confirm-label; danger: true; busy: Social.busy; clicked => { Social.confirm(); } }
+        }
+    }
+    if Social.sheet == "rename": Sheet {
+        title: "Rename group";
+        sheet-width: 440px; sheet-height: 210px;
+        close => { Social.close-sheet(); }
+        TextField {
+            placeholder: "Group name"; icon: "users";
+            text <=> Social.sheet-text;
+            accepted(t) => { Social.rename-group(t); }
+            init => { self.focus-input(); }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Cancel"; clicked => { Social.close-sheet(); } }
+            Button { text: "Rename"; primary: true; busy: Social.busy; enabled: Social.sheet-text != ""; clicked => { Social.rename-group(Social.sheet-text); } }
+        }
+    }
+    if Social.sheet == "new-group": Sheet {
+        title: "New group";
+        sheet-width: 460px; sheet-height: 560px;
+        close => { Social.close-sheet(); }
+        Text { text: "Up to 8 people. Everyone can text, add their friends and call the whole group."; color: Theme.dim; wrap: word-wrap; }
+        TextField {
+            placeholder: "Group name"; icon: "users";
+            text <=> Social.sheet-text;
+            init => { self.focus-input(); }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 18px; background: #000000.with-alpha(0.14);
+            if Social.picks.length == 0: EmptyState { width: parent.width; height: parent.height; icon: "users"; title: "Add some friends first"; }
+            Scroll {
+                VerticalLayout {
+                    padding: 6px; spacing: 2px; alignment: start;
+                    for p in Social.picks: PickRow { p: p; clicked => { Social.toggle-pick(p.uuid); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Cancel"; clicked => { Social.close-sheet(); } }
+            Button { text: "Make group"; icon: "users"; primary: true; busy: Social.busy; enabled: Social.sheet-text != ""; clicked => { Social.create-group(Social.sheet-text); } }
+        }
+    }
+    if Social.sheet == "add-member" || Social.sheet == "members": Sheet {
+        title: Social.sheet == "members" ? "Remove someone" : "Add people";
+        sheet-width: 440px; sheet-height: 460px;
+        close => { Social.close-sheet(); }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 18px; background: #000000.with-alpha(0.14);
+            if Social.picks.length == 0: EmptyState {
+                width: parent.width; height: parent.height; icon: "users";
+                title: Social.sheet == "members" ? "Nobody else is in this group" : "All your friends are in this group";
+            }
+            Scroll {
+                VerticalLayout {
+                    padding: 6px; spacing: 2px; alignment: start;
+                    for p in Social.picks: PickRow {
+                        p: p; trail: Social.sheet == "members" ? "Remove" : "Add";
+                        clicked => { if (Social.sheet == "members") { Social.remove-member(p.uuid); } else { Social.add-member(p.uuid); } }
+                    }
+                }
+            }
+        }
+        if Social.busy: HorizontalLayout { alignment: center; Spinner { } }
+    }
+}

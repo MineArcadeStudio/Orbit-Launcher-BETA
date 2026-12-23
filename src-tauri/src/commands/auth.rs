@@ -104,9 +104,14 @@ async fn fill_missing_skins(state: &AppState) {
 
 #[tauri::command]
 pub async fn auth_accounts(state: State<'_, AppState>) -> Result<Vec<PublicAccount>> {
-    fill_missing_skins(state.inner()).await;
+    Ok(accounts_with(state.inner()).await)
+}
+
+/// [`auth_accounts`] without Tauri.
+pub async fn accounts_with(state: &AppState) -> Vec<PublicAccount> {
+    fill_missing_skins(state).await;
     let store = state.accounts.read().await;
-    Ok(public(&store))
+    public(&store)
 }
 
 /// Label of the Microsoft sign-in window, so a second sign-in replaces it.
@@ -229,24 +234,12 @@ pub async fn auth_cancel_login(app: AppHandle) -> Result<()> {
 
 #[tauri::command]
 pub async fn auth_set_active(state: State<'_, AppState>, uuid: String) -> Result<Vec<PublicAccount>> {
-    let mut store = state.accounts.write().await;
-    if !store.accounts.iter().any(|a| a.uuid == uuid) {
-        return Err(LauncherError::NotFound("that account".into()));
-    }
-    store.active = Some(uuid);
-    store.save(&state.paths)?;
-    Ok(public(&store))
+    set_active_with(state.inner(), &uuid).await
 }
 
 #[tauri::command]
 pub async fn auth_logout(state: State<'_, AppState>, uuid: String) -> Result<Vec<PublicAccount>> {
-    let mut store = state.accounts.write().await;
-    store.accounts.retain(|a| a.uuid != uuid);
-    if store.active.as_deref() == Some(uuid.as_str()) {
-        store.active = store.accounts.first().map(|a| a.uuid.clone());
-    }
-    store.save(&state.paths)?;
-    Ok(public(&store))
+    logout_with(state.inner(), &uuid).await
 }
 
 async fn stored_active(state: &AppState) -> Result<Account> {
@@ -302,4 +295,198 @@ pub async fn auth_current(state: State<'_, AppState>) -> Result<Option<PublicAcc
         skin_url: a.skin_url.clone(),
         active: true,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Without Tauri (the native app)
+// ---------------------------------------------------------------------------
+
+/// [`auth_set_active`] without Tauri.
+pub async fn set_active_with(state: &AppState, uuid: &str) -> Result<Vec<PublicAccount>> {
+    let mut store = state.accounts.write().await;
+    if !store.accounts.iter().any(|a| a.uuid == uuid) {
+        return Err(LauncherError::NotFound("that account".into()));
+    }
+    store.active = Some(uuid.to_string());
+    store.save(&state.paths)?;
+    Ok(public(&store))
+}
+
+/// [`auth_logout`] without Tauri.
+pub async fn logout_with(state: &AppState, uuid: &str) -> Result<Vec<PublicAccount>> {
+    let mut store = state.accounts.write().await;
+    store.accounts.retain(|a| a.uuid != uuid);
+    if store.active.as_deref() == Some(uuid) {
+        store.active = store.accounts.first().map(|a| a.uuid.clone());
+    }
+    store.save(&state.paths)?;
+    Ok(public(&store))
+}
+
+/// Microsoft's device code sign-in (RFC 8628), for the native app, which has no web view to catch
+/// the redirect in: the player opens microsoft.com/link in their own browser, types the short code
+/// shown in the launcher and signs in there. The launcher never sees the password, and the same app
+/// registration and token chain as the web view sign-in are used, so refreshes work the same.
+///
+/// The registration allows public client flows (device code works), but has no loopback
+/// (`http://localhost`) redirect registered, so the system browser + loopback flow isn't possible.
+pub struct DeviceLogin {
+    /// What the player types at `verification_uri`, e.g. `45KL498N`.
+    pub user_code: String,
+    /// Where they type it (https://www.microsoft.com/link).
+    pub verification_uri: String,
+    /// Seconds until the code stops working.
+    pub expires_in: u64,
+    interval: u64,
+    device_code: String,
+}
+
+const DEVICE_CODE_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
+const DEVICE_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+const DEVICE_SCOPE: &str = "XboxLive.signin offline_access";
+
+#[derive(serde::Deserialize)]
+struct DeviceCodeResponse {
+    user_code: String,
+    device_code: String,
+    verification_uri: String,
+    #[serde(default = "default_device_expiry")]
+    expires_in: u64,
+    #[serde(default = "default_device_interval")]
+    interval: u64,
+}
+
+fn default_device_expiry() -> u64 {
+    900
+}
+
+fn default_device_interval() -> u64 {
+    5
+}
+
+#[derive(serde::Deserialize)]
+struct DeviceTokenResponse {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+fn no_client_id() -> LauncherError {
+    LauncherError::Auth("This build has no Microsoft client id compiled in, so sign-in is unavailable.".into())
+}
+
+/// Step 1 of the device code sign-in: ask Microsoft for a code to show the player.
+pub async fn device_login_start_with(state: &AppState) -> Result<DeviceLogin> {
+    let client_id = config::microsoft_client_id();
+    if client_id.trim().is_empty() {
+        return Err(no_client_id());
+    }
+    let res = state
+        .http
+        .post(DEVICE_CODE_URL)
+        .form(&[("client_id", client_id), ("scope", DEVICE_SCOPE)])
+        .send()
+        .await
+        .map_err(|_| LauncherError::Auth("Couldn't reach Microsoft. Check your internet connection and try again.".into()))?;
+    let status = res.status();
+    if !status.is_success() {
+        let body = res.text().await.unwrap_or_default();
+        log::warn!("device code request failed (HTTP {status}): {body}");
+        return Err(LauncherError::Auth(format!("Microsoft didn't start the sign-in (HTTP {status}). Please try again.")));
+    }
+    let code: DeviceCodeResponse = res.json().await?;
+    Ok(DeviceLogin {
+        user_code: code.user_code,
+        verification_uri: code.verification_uri,
+        expires_in: code.expires_in,
+        interval: code.interval.max(1),
+        device_code: code.device_code,
+    })
+}
+
+/// Step 2: wait until the player has signed in at the verification page, then run the Xbox and
+/// Minecraft chain and save the account as the active one. Stops (as cancelled) as soon as
+/// `cancel` is set.
+pub async fn device_login_finish_with(
+    state: &AppState,
+    login: &DeviceLogin,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<PublicAccount> {
+    use std::sync::atomic::Ordering;
+    let client_id = config::microsoft_client_id();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(login.expires_in);
+    let mut interval = login.interval;
+    let (ms_token, refresh) = loop {
+        // Sleep in small steps so Cancel is quick.
+        for _ in 0..(interval * 4) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(LauncherError::Auth("The sign-in code expired. Start again to get a new one.".into()));
+        }
+        let sent = state
+            .http
+            .post(DEVICE_TOKEN_URL)
+            .form(&[
+                ("client_id", client_id),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", login.device_code.as_str()),
+            ])
+            .send()
+            .await;
+        // A dropped connection while waiting isn't a failed sign-in: ask again next round.
+        let Ok(res) = sent else { continue };
+        let body: DeviceTokenResponse = match res.json().await {
+            Ok(body) => body,
+            Err(_) => continue,
+        };
+        if let Some(token) = body.access_token {
+            break (token, body.refresh_token);
+        }
+        match body.error.as_deref() {
+            Some("authorization_pending") | None => {}
+            Some("slow_down") => interval += 5,
+            Some("authorization_declined") | Some("access_denied") => return Err(cancelled()),
+            Some("expired_token") | Some("bad_verification_code") => {
+                return Err(LauncherError::Auth("The sign-in code expired. Start again to get a new one.".into()))
+            }
+            Some(other) => {
+                log::warn!("device code sign-in failed: {other}");
+                return Err(LauncherError::Auth(format!("Microsoft sign-in failed ({other}). Please try again.")));
+            }
+        }
+    };
+
+    let (mc_token, expires_in) = microsoft::xbox_chain(&state.http, &ms_token).await?;
+    let owns = microsoft::check_entitlements(&state.http, &mc_token).await.ok().flatten();
+    let (uuid, username, skin_url) = match microsoft::fetch_profile(&state.http, &mc_token).await {
+        Ok(profile) => profile,
+        Err(LauncherError::Auth(_)) if owns == Some(false) => {
+            return Err(LauncherError::Auth("This Microsoft account doesn't own Minecraft: Java Edition.".into()))
+        }
+        Err(error) => return Err(error),
+    };
+    let account = Account {
+        kind: AccountKind::Microsoft,
+        username,
+        uuid,
+        access_token: mc_token,
+        expires_at: chrono::Utc::now().timestamp() + expires_in,
+        refresh_token: refresh,
+        skin_url,
+    };
+    let mut store = state.accounts.write().await;
+    store.active = Some(account.uuid.clone());
+    store.upsert(account.clone());
+    store.save(&state.paths)?;
+    Ok(PublicAccount { uuid: account.uuid, username: account.username, kind: account.kind, skin_url: account.skin_url, active: true })
 }

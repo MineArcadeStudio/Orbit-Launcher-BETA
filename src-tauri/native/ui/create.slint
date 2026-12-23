@@ -1,0 +1,287 @@
+// New instance and import sheets, shown above every page.
+import { Theme, Icon, Glass, Solid, Button, IconButton, TextField, Segmented, Slider, Spinner, Toggle, EmptyState, Sheet, Scroll } from "theme.slint";
+import { Picker } from "discover.slint";
+
+// One instance another launcher has. ok: it can be imported as it is (its version is known).
+export struct ImportRow { id: string, name: string, sub: string, group: string, checked: bool, ok: bool, first: bool }
+
+export global Create {
+    callback new-instance();
+    callback import();
+
+    // ---- new instance ----
+    in-out property <bool> new-open;
+    in-out property <string> name;
+    in property <string> name-placeholder: "Named after the version";
+    // planets[0] is "pick for me"; the rest are the five kinds.
+    in property <[image]> planets;
+    in property <[string]> planet-names: ["Surprise me", "Gas giant", "Ice", "Lava", "Ocean", "Crystal"];
+    in-out property <int> planet: 0;
+    in property <[string]> versions;
+    in-out property <int> version: 0;
+    // loading | ok | error
+    in property <string> versions-state: "loading";
+    in-out property <bool> snapshots;
+    // 0 Vanilla, 1 Fabric, 2 Forge, 3 NeoForge, 4 Quilt
+    in-out property <int> loader: 0;
+    in property <[string]> loader-versions;
+    in-out property <int> loader-version: 0;
+    // loading | ok | none | error
+    in property <string> lv-state: "ok";
+    in-out property <float> memory: 4096;
+    in property <float> memory-top: 16384;
+    in property <bool> busy;
+    in property <string> error;
+    callback version-changed(int);
+    callback snapshots-changed(bool);
+    callback loader-changed(int);
+    callback create();
+    callback close-new();
+
+    // ---- import ----
+    in-out property <bool> import-open;
+    // 0 other launchers, 1 a modpack file
+    in-out property <int> import-tab: 0;
+    in property <[ImportRow]> rows;
+    in property <bool> scanning;
+    in property <string> scan-note;
+    in property <int> picked;
+    in property <bool> browsing;
+    in property <bool> importing;
+    callback toggle-row(int);
+    callback browse();
+    callback run-import();
+    callback close-import();
+    // a modpack file. pack-state: "" | loading | ok | error
+    in property <string> pack-file;
+    in property <string> pack-path;
+    in property <string> pack-info;
+    in property <string> pack-summary;
+    in-out property <string> pack-name;
+    in property <string> pack-state;
+    in property <string> pack-error;
+    callback choose-pack();
+    callback import-pack();
+}
+
+component Label inherits Text {
+    color: Theme.dim;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+component CheckBox inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    width: 20px;
+    height: 20px;
+    border-radius: 7px;
+    opacity: enabled ? 1 : 0.4;
+    background: on ? Theme.text : transparent;
+    border-width: on ? 0px : 1.5px;
+    border-color: #ffffff.with-alpha(0.38);
+    animate background { duration: Theme.quick; }
+    if root.on: Icon { name: "check"; width: 14px; height: 14px; x: 3px; y: 3px; stroke: Theme.ink; stroke-width: 2.4px; }
+}
+
+component NewInstanceSheet inherits Sheet {
+    title: "New instance";
+    sheet-width: 600px;
+    sheet-height: 640px;
+    close => { if (!Create.busy) { Create.close-new(); } }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Name"; }
+        TextField { text <=> Create.name; placeholder: Create.name-placeholder; }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Look"; }
+        HorizontalLayout {
+            spacing: 8px; alignment: start; height: 58px;
+            for p[i] in Create.planets: Rectangle {
+                width: 58px; height: 58px; border-radius: 29px;
+                background: i == Create.planet ? #ffffff.with-alpha(0.16) : pta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+                border-width: i == Create.planet ? 1.5px : 0px; border-color: #ffffff.with-alpha(0.7);
+                animate background { duration: Theme.quick; }
+                if i > 0: Image { x: 5px; y: 5px; width: 48px; height: 48px; source: p; image-fit: contain; }
+                if i == 0: Icon { name: "star"; width: 20px; height: 20px; x: 19px; y: 19px; stroke: Theme.dim; }
+                pta := TouchArea { clicked => { Create.planet = i; } mouse-cursor: pointer; }
+            }
+            Text { text: Create.planet-names[Create.planet]; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        VerticalLayout {
+            spacing: 6px; horizontal-stretch: 1;
+            Label { text: "Minecraft version"; }
+            if Create.versions-state == "loading": HorizontalLayout { height: 38px; spacing: 8px; Spinner { y: 11px; } Text { text: "Loading versions"; color: Theme.dim; vertical-alignment: center; } }
+            if Create.versions-state == "error": Text { height: 38px; text: "Couldn't load the version list."; color: Theme.danger; vertical-alignment: center; }
+            if Create.versions-state == "ok": Picker {
+                options: Create.versions; current <=> Create.version; menu-width: 240px;
+                changed(i) => { Create.version-changed(i); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px; vertical-stretch: 0;
+            Label { text: "Snapshots"; }
+            HorizontalLayout {
+                height: 38px;
+                Toggle { y: 6px; on <=> Create.snapshots; toggled(v) => { Create.snapshots-changed(v); } }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Loader"; }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            Segmented {
+                options: ["Vanilla", "Fabric", "Forge", "NeoForge", "Quilt"];
+                current <=> Create.loader;
+                changed(i) => { Create.loader-changed(i); }
+            }
+        }
+    }
+    if Create.loader > 0: VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Loader version"; }
+        if Create.lv-state == "loading": HorizontalLayout { height: 38px; spacing: 8px; Spinner { y: 11px; } Text { text: "Loading builds"; color: Theme.dim; vertical-alignment: center; } }
+        if Create.lv-state == "none": Text { height: 38px; text: "This loader has no build for that Minecraft version. Pick another version or loader."; color: Theme.dim; vertical-alignment: center; wrap: word-wrap; }
+        if Create.lv-state == "error": Text { height: 38px; text: "Couldn't load loader builds."; color: Theme.danger; vertical-alignment: center; }
+        if Create.lv-state == "ok": Picker { options: Create.loader-versions; current <=> Create.loader-version; menu-width: 240px; }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        HorizontalLayout {
+            Label { text: "Memory"; horizontal-stretch: 1; }
+            Text {
+                text: Create.memory >= 1024 ? (round(Create.memory / 512) / 2) + " GB" : round(Create.memory) + " MB";
+                color: Theme.text; font-size: 12.5px; font-weight: 650;
+            }
+        }
+        Slider {
+            minimum: 1024; maximum: Create.memory-top; value <=> Create.memory;
+            moved(v) => { Create.memory = round(v / 512) * 512; }
+        }
+    }
+    if Create.error != "": Text { text: Create.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 8px; alignment: end; vertical-stretch: 0;
+        Button { horizontal-stretch: 0; text: "Cancel"; enabled: !Create.busy; clicked => { Create.close-new(); } }
+        Button {
+                        horizontal-stretch: 0;
+            primary: true; text: Create.busy ? "Creating" : "Create instance"; icon: "plus"; busy: Create.busy;
+            enabled: Create.versions-state == "ok" && (Create.loader == 0 || Create.lv-state == "ok");
+            clicked => { Create.create(); }
+        }
+    }
+}
+
+component ImportSheet inherits Sheet {
+    title: "Import";
+    sheet-width: 720px;
+    sheet-height: 600px;
+    close => { if (!Create.importing) { Create.close-import(); } }
+    HorizontalLayout {
+        alignment: start; vertical-stretch: 0;
+        Segmented { options: ["Other launchers", "Modpack file"]; current <=> Create.import-tab; }
+    }
+    if Create.import-tab == 0: Solid {
+        vertical-stretch: 1; border-radius: 20px;
+        if Create.scanning: EmptyState { loading: true; title: "Looking for other launchers"; }
+        if !Create.scanning && Create.rows.length == 0: EmptyState {
+            icon: "folder"; title: "No other launchers found";
+            body: "Prism, MultiMC, CurseForge, the Modrinth App and the Minecraft Launcher are checked. Browse for a launcher's folder or one instance folder instead.";
+        }
+        if !Create.scanning && Create.rows.length > 0: Scroll {
+            max-height: 100000px;
+            content-height: il.preferred-height;
+            il := VerticalLayout {
+                padding: 8px; spacing: 2px;
+                for r[i] in Create.rows: VerticalLayout {
+                    if r.first: HorizontalLayout { padding-left: 10px; height: 32px; Text { text: r.group; color: Theme.dim; font-size: 12.5px; font-weight: 650; vertical-alignment: center; } }
+                    Rectangle {
+                        height: 54px; border-radius: 14px;
+                        background: rta.has-hover && r.ok ? #ffffff.with-alpha(0.06) : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 12px;
+                            CheckBox { y: 17px; on: r.checked; enabled: r.ok; }
+                            VerticalLayout {
+                                alignment: center; horizontal-stretch: 1; spacing: 1px;
+                                Text { text: r.name; color: r.ok ? Theme.text : Theme.dim; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                                Text { text: r.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                        rta := TouchArea { enabled: r.ok && !Create.importing; clicked => { Create.toggle-row(i); } mouse-cursor: pointer; }
+                    }
+                }
+            }
+        }
+    }
+    if Create.import-tab == 0: HorizontalLayout {
+        spacing: 8px;
+        Button { horizontal-stretch: 0; text: "Browse for a folder"; icon: "folder"; busy: Create.browsing; enabled: !Create.importing; clicked => { Create.browse(); } }
+        Text { text: Create.scan-note; color: Theme.dim; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Button {
+                        horizontal-stretch: 0;
+            primary: true; icon: "download";
+            text: Create.importing ? "Importing" : Create.picked == 1 ? "Import 1 instance" : "Import " + Create.picked + " instances";
+            busy: Create.importing; enabled: Create.picked > 0;
+            clicked => { Create.run-import(); }
+        }
+    }
+    if Create.import-tab == 1 && (Create.pack-state == "" || Create.pack-state == "loading" || (Create.pack-state == "error" && Create.pack-path == "")): Solid {
+        vertical-stretch: 1; border-radius: 20px;
+        EmptyState {
+            icon: "box"; loading: Create.pack-state == "loading";
+            title: Create.pack-state == "loading" ? "Reading the pack" : "Import a modpack file";
+            body: Create.pack-state == "error" ? Create.pack-error : "Open a .mrpack from Modrinth or a CurseForge modpack .zip. It becomes a new instance.";
+            if Create.pack-state != "loading": Button { horizontal-stretch: 0; primary: true; text: "Choose a file"; icon: "folder"; clicked => { Create.choose-pack(); } }
+        }
+    }
+    if Create.import-tab == 1 && (Create.pack-state == "ok" || (Create.pack-state == "error" && Create.pack-path != "")): VerticalLayout {
+        vertical-stretch: 1; spacing: 14px;
+        Solid {
+            border-radius: 20px; height: ph.preferred-height;
+            ph := HorizontalLayout {
+                padding: 14px; spacing: 12px;
+                Rectangle {
+                    width: 44px; height: 44px; border-radius: 12px; background: #ffffff.with-alpha(0.08);
+                    Icon { name: "box"; width: 20px; height: 20px; x: 12px; y: 12px; stroke: Theme.dim; }
+                }
+                VerticalLayout {
+                    alignment: center; horizontal-stretch: 1; spacing: 2px;
+                    Text { text: Create.pack-file; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
+                    Text { text: Create.pack-info; color: Theme.dim; font-size: 12.5px; overflow: elide; }
+                }
+                Button { horizontal-stretch: 0; y: 3px; text: "Choose another"; enabled: !Create.importing; clicked => { Create.choose-pack(); } }
+            }
+        }
+        if Create.pack-summary != "": Text { text: Create.pack-summary; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }
+        VerticalLayout {
+            spacing: 6px; vertical-stretch: 0;
+            Label { text: "Instance name"; }
+            TextField { text <=> Create.pack-name; }
+        }
+        if Create.pack-state == "error": Text { text: Create.pack-error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end;
+            Button {
+                        horizontal-stretch: 0;
+                primary: true; icon: "download"; text: Create.importing ? "Importing" : "Import";
+                busy: Create.importing; clicked => { Create.import-pack(); }
+            }
+        }
+    }
+}
+
+// Sheets this area shows above every page (placed by the shell).
+export component CreateOverlays inherits Rectangle {
+    if Create.new-open: NewInstanceSheet { }
+    if Create.import-open: ImportSheet { }
+}

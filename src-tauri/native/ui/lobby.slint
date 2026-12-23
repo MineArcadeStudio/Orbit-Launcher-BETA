@@ -1,0 +1,643 @@
+// The Play page: a lobby over the world (instance, version, Play), and your instances below it.
+// Scrolling down slides the lobby away and blurs the world, like leaving a game lobby.
+import { Theme, World, Icon, Glass, Solid, Button, RoundButton, Spinner, Scroll, Sheet } from "theme.slint";
+import { Wardrobe, PlayerView, WardrobePanel, NewsCarousel } from "wardrobe.slint";
+import { Nav, Progress } from "shell.slint";
+
+// art: the instance's landscape tile; planet: its round planet (Orbit's look for instances).
+export struct Inst { id: string, name: string, sub: string, version: string, loader: string, art: image, planet: image, running: bool, placeholder: bool }
+export struct VerItem { label: string, trail: string, index: int }
+export struct Door { day: int, state: string, sprite: image, name: string }
+// A world from any instance, for joining it straight from the Play page.
+export struct WorldItem { inst-id: string, name: string, sub: string, icon: image, has-icon: bool }
+
+export global Lobby {
+    in property <[Inst]> instances;
+    in-out property <int> selected: 0;
+    in property <[VerItem]> versions;
+    // play | install | starting | stop | loading
+    in property <string> play-state: "loading";
+    in property <bool> loaded: false;
+    in property <[Door]> doors;
+    in property <int> advent-claimed;
+    in property <string> advent-line;
+    in property <bool> advent-season: false;
+    in property <bool> advent-busy: false;
+    in-out property <bool> advent-open: false;
+    in-out property <length> advent-x: 0px;
+    callback select(int);
+    callback play();
+    callback stop();
+    callback open-folder();
+    callback new-instance();
+    callback import();
+    callback claim(int);
+    callback advent-opened();
+    in property <[WorldItem]> worlds;
+    in property <bool> worlds-loaded: false;
+    callback load-worlds();
+    callback join-world(string, string);
+    in-out property <bool> all-worlds-open: false;
+}
+
+// The page behind a shelf, faded in over its edge, so cards melt away at the sides instead of
+// being cut off. Drawn as thin strips of the same blurred world the page shows, each a bit
+// more opaque, since there is no masking.
+component EdgeFade inherits Rectangle {
+    in property <bool> right: false;
+    // strips are whole screen pixels wide, so the scaled-up window shows no seams between them
+    property <length> sw: max(1phx, round(2px / 1phx) * 1phx);
+    width: 32 * self.sw;
+    for k in 32: Rectangle {
+        x: k * root.sw; width: root.sw; height: parent.height;
+        opacity: root.right ? (k + 1) / 32 : 1 - k / 32;
+        Image {
+            width: 100%; height: 100%; source: World.blurred; image-fit: fill;
+            source-clip-x: max(0, (self.absolute-position.x / 1px - World.off-x) / World.scale);
+            source-clip-y: max(0, (self.absolute-position.y / 1px - World.off-y) / World.scale);
+            source-clip-width: max(1, self.width / 1px / World.scale);
+            source-clip-height: max(1, self.height / 1px / World.scale);
+        }
+        // the page's own dimming over the world
+        Rectangle { background: #000000.with-alpha(0.52); }
+    }
+}
+
+// One world: its picture, name, instance and when it was played; clicking joins it.
+component WorldCard inherits Rectangle {
+    in property <WorldItem> w;
+    height: 64px;
+    border-radius: 16px;
+    background: wta.has-hover ? #ffffff.with-alpha(0.12) : #ffffff.with-alpha(0.06);
+    animate background { duration: Theme.quick; }
+    Rectangle {
+        x: 8px; y: 8px; width: 48px; height: 48px; border-radius: 10px; clip: true; background: #ffffff.with-alpha(0.08);
+        if root.w.has-icon: Image { width: 100%; height: 100%; source: root.w.icon; image-fit: cover; image-rendering: pixelated; }
+        if !root.w.has-icon: Icon { name: "globe"; width: 22px; height: 22px; x: 13px; y: 13px; stroke: Theme.dim; }
+    }
+    VerticalLayout {
+        x: 68px; width: parent.width - 68px - 52px; alignment: center; spacing: 2px;
+        Text { text: root.w.name; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
+        Text { text: root.w.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+    }
+    Rectangle {
+        x: parent.width - 46px; y: 15px; width: 34px; height: 34px; border-radius: 17px;
+        background: wta.has-hover ? #eef0f3 : #ffffff.with-alpha(0.1);
+        animate background { duration: Theme.quick; }
+        Icon { name: "play"; filled: true; width: 16px; height: 16px; x: 9.5px; y: 9px; stroke: wta.has-hover ? Theme.ink : Theme.text; }
+    }
+    wta := TouchArea { mouse-cursor: pointer; clicked => { Lobby.all-worlds-open = false; Lobby.join-world(root.w.inst-id, root.w.name); } }
+}
+
+// Every world, from "View all" next to Your worlds.
+export component AllWorldsSheet inherits Sheet {
+    title: "All worlds";
+    sheet-width: 880px;
+    sheet-height: 620px;
+    close => { Lobby.all-worlds-open = false; }
+    property <int> cols: max(1, floor((min(880px, self.width - 60px) - 44px + 12px) / (256px + 12px)));
+    property <length> card-w: (min(880px, self.width - 60px) - 44px - (self.cols - 1) * 12px) / self.cols;
+    property <length> grid-h: ceil(Lobby.worlds.length / self.cols) * 76px;
+    Text { text: Lobby.worlds.length + (Lobby.worlds.length == 1 ? " world" : " worlds") + " across your instances"; color: Theme.dim; font-size: 13px; }
+    Scroll {
+        vertical-stretch: 1;
+        content-height: root.grid-h;
+        Rectangle {
+            height: root.grid-h;
+            for w[i] in Lobby.worlds: WorldCard {
+                w: w;
+                x: mod(i, root.cols) * (root.card-w + 12px); y: floor(i / root.cols) * 76px;
+                width: root.card-w;
+            }
+        }
+    }
+}
+
+component InstanceMenu inherits Glass {
+    callback done();
+    // Grows up out of its button with a little spring.
+    property <bool> on: false;
+    property <float> shown: self.on ? 1 : 0;
+    animate shown { duration: Theme.spring; easing: ease-out-back; }
+    // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: true; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; parent.on = true; } } }
+    opacity: min(1, self.shown * 1.5);
+    transform-origin: { x: 40px, y: self.height };
+    transform-scale: (0.9 + 0.1 * self.shown) * 100%;
+    // the room above the bar; past that the list scrolls
+    in property <length> max-h: 10000px;
+    width: 300px;
+    property <length> list-h: max(0px, Lobby.instances.length * 58px - 2px);
+    // padding 16, spacing 2 + 2, divider 1, New instance 40
+    property <length> extra: 16px + 4px + 1px + 40px;
+    height: min(root.list-h, root.max-h - root.extra) + root.extra;
+    border-radius: 24px;
+    VerticalLayout {
+        padding: 8px; spacing: 2px;
+        ilist := Scroll {
+            height: min(root.list-h, root.max-h - root.extra);
+            content-height: root.list-h;
+            // open with the chosen instance in view
+            init => { self.content-y = -clamp(Lobby.selected * 58px - (self.height - 56px) / 2, 0px, max(0px, root.list-h - self.height)); }
+            VerticalLayout {
+                spacing: 2px; height: root.list-h;
+        for inst[i] in Lobby.instances: Rectangle {
+            height: 56px; border-radius: 16px;
+            background: i == Lobby.selected ? #ffffff.with-alpha(0.14) : mta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+            HorizontalLayout {
+                padding: 8px; spacing: 12px;
+                Image { width: 40px; source: inst.planet; image-fit: contain; }
+                VerticalLayout {
+                    alignment: center; horizontal-stretch: 1;
+                    Text { text: inst.name; color: Theme.text; font-size: 14px; font-weight: 600; overflow: elide; }
+                    Text { text: inst.loader + (inst.running ? " · playing" : ""); color: Theme.dim; font-size: 12px; }
+                }
+                if i == Lobby.selected: Icon { name: "check"; y: (parent.height - self.height) / 2; }
+            }
+            mta := TouchArea { clicked => { Lobby.select(i); root.done(); } mouse-cursor: pointer; }
+        }
+            }
+        }
+        Rectangle { height: 1px; background: #ffffff.with-alpha(0.12); }
+        Rectangle {
+            height: 40px; border-radius: 14px; background: nmta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+            HorizontalLayout { padding-left: 12px; spacing: 10px; alignment: start; Icon { name: "plus"; y: (parent.height - self.height) / 2; stroke: Theme.dim; } Text { text: "New instance"; color: Theme.dim; font-weight: 600; vertical-alignment: center; } }
+            nmta := TouchArea { clicked => { root.done(); Lobby.new-instance(); } mouse-cursor: pointer; }
+        }
+    }
+}
+
+component VersionMenu inherits Glass {
+    callback done();
+    // Grows up out of its button with a little spring.
+    property <bool> on: false;
+    property <float> shown: self.on ? 1 : 0;
+    animate shown { duration: Theme.spring; easing: ease-out-back; }
+    // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: true; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; parent.on = true; } } }
+    opacity: min(1, self.shown * 1.5);
+    transform-origin: { x: 40px, y: self.height };
+    transform-scale: (0.9 + 0.1 * self.shown) * 100%;
+    in property <length> max-h: 10000px;
+    width: 250px;
+    property <length> list-h: max(0px, Lobby.versions.length * 42px - 2px);
+    // padding 16, heading 26, spacing 2 + 2 + 2, divider 1, Another version 40
+    property <length> extra: 16px + 26px + 6px + 1px + 40px;
+    height: min(root.list-h, root.max-h - root.extra) + root.extra;
+    border-radius: 24px;
+    VerticalLayout {
+        padding: 8px; spacing: 2px;
+        HorizontalLayout { padding-left: 12px; height: 26px; Text { text: "Play a version you have"; color: Theme.faint; font-size: 12px; font-weight: 600; vertical-alignment: center; } }
+        Scroll {
+            height: min(root.list-h, root.max-h - root.extra);
+            content-height: root.list-h;
+            VerticalLayout {
+                spacing: 2px; height: root.list-h;
+        for v in Lobby.versions: Rectangle {
+            height: 40px; border-radius: 14px;
+            background: v.index == Lobby.selected ? #ffffff.with-alpha(0.14) : vmta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px;
+                Text { text: v.label; color: Theme.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: v.trail; color: Theme.dim; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 110px; }
+            }
+            vmta := TouchArea { clicked => { Lobby.select(v.index); root.done(); } mouse-cursor: pointer; }
+        }
+            }
+        }
+        Rectangle { height: 1px; background: #ffffff.with-alpha(0.12); }
+        Rectangle {
+            height: 40px; border-radius: 14px; background: ovta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+            HorizontalLayout { padding-left: 12px; spacing: 10px; alignment: start; Icon { name: "plus"; y: (parent.height - self.height) / 2; stroke: Theme.dim; } Text { text: "Another version"; color: Theme.dim; font-weight: 600; vertical-alignment: center; } }
+            ovta := TouchArea { clicked => { root.done(); Lobby.new-instance(); } mouse-cursor: pointer; }
+        }
+    }
+}
+
+export component AdventPanel inherits Glass {
+    // Grows up out of its button with a little spring.
+    property <bool> on: false;
+    property <float> shown: self.on ? 1 : 0;
+    animate shown { duration: Theme.spring; easing: ease-out-back; }
+    // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: true; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; parent.on = true; } } }
+    opacity: min(1, self.shown * 1.5);
+    transform-origin: { x: 60px, y: 0px };
+    transform-scale: (0.9 + 0.1 * self.shown) * 100%;
+    // 6 doors of 62px with 6px gaps, plus the panel's padding
+    width: 402px + 32px + 16px;
+    height: advcol.preferred-height + 16px;
+    border-radius: 26px;
+    Solid {
+        x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px; border-radius: 20px;
+        advcol := VerticalLayout {
+            padding: 16px; spacing: 14px;
+            HorizontalLayout {
+                Text { text: "Advent calendar"; color: Theme.text; font-size: 16px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                if Lobby.advent-busy: Spinner { y: 2px; }
+                Text { text: Lobby.advent-claimed + " of 24 claimed"; color: Theme.dim; font-weight: 600; vertical-alignment: center; }
+            }
+            Rectangle {
+                height: 266px;
+                for d[i] in Lobby.doors: Rectangle {
+                    x: mod(i, 6) * 68px; y: floor(i / 6) * 68px; width: 62px; height: 62px; border-radius: 14px;
+                    background: d.state == "today" ? (dta.has-hover ? #ffffff.with-alpha(0.3) : #ffffff.with-alpha(0.2)) : d.state == "claimed" ? #ffffff.with-alpha(0.09) : #ffffff.with-alpha(0.04);
+                    border-width: d.state == "today" ? 1.5px : 0px; border-color: white;
+                    animate background { duration: Theme.quick; }
+                    Text { x: 7px; y: 5px; text: d.day; color: d.state == "locked" ? Theme.faint : Theme.dim; font-size: 11px; font-weight: 700; }
+                    if d.state == "claimed" || d.state == "missed": Image {
+                        x: 14px; y: 14px; width: 36px; height: 36px; source: d.sprite; image-rendering: pixelated;
+                        opacity: d.state == "missed" ? 0.3 : 1;
+                    }
+                    if d.state == "today": Icon { name: "gift"; x: 21px; y: 23px; width: 20px; height: 20px; }
+                    dta := TouchArea { enabled: d.state == "today" && !Lobby.advent-busy; clicked => { Lobby.claim(d.day); } mouse-cursor: d.state == "today" ? pointer : default; }
+                }
+            }
+            Text { text: Lobby.advent-line; color: Theme.dim; wrap: word-wrap; }
+        }
+    }
+}
+
+export component LobbyPage inherits Rectangle {
+    // Room the friends sidebar takes on the right.
+    in property <length> side: 312px;
+    // Room the floating Friends button takes at the top right (when the sidebar is tucked away).
+    in property <length> pill: 0px;
+    in-out property <int> section: 0; // 0 lobby, 1 your instances
+    // worlds change while you play, so look again each time you come down here
+    changed section => { if (self.section == 1) { Lobby.load-worlds(); } }
+    in-out property <string> menu: "";
+    property <float> p: section == 1 ? 1 : 0;
+    animate p { duration: Theme.reduce-motion ? 0ms : 520ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    changed p => { World.depth = self.p; }
+    init => { World.depth = self.p; }
+    // coming back starts at the top, with nothing open
+    property <bool> here: Nav.page == "play";
+    changed here => { if (!self.here) { self.section = 0; self.menu = ""; } }
+
+    // Wheel: down to your instances, up back to the lobby. Clicking empty space closes menus.
+    TouchArea {
+        scroll-event(e) => {
+            if (root.menu != "") { return reject; }
+            if (e.delta-y < -2px) { root.section = 1; return accept; }
+            if (e.delta-y > 2px) { root.section = 0; return accept; }
+            reject
+        }
+        clicked => { root.menu = ""; }
+    }
+
+    // ---- the lobby ----
+    Rectangle {
+        y: -root.p * root.height * 0.55;
+        opacity: 1 - root.p * 1.4;
+        visible: self.opacity > 0.01;
+
+        // you, in the middle, wearing your cosmetics
+        property <length> room: root.width - root.side;
+        property <length> panel-w: 364px;
+        pv := PlayerView {
+            live: root.section == 0 && root.here;
+            height: min(root.height * 0.68, bar.y - 30px);
+            width: self.height * 0.78;
+            x: Wardrobe.open ? max(8px, (parent.room - parent.panel-w - 16px - self.width) / 2) : (parent.room - self.width) / 2;
+            y: bar.y - self.height - 6px;
+            animate x { duration: Theme.slow; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        }
+
+        bar := Glass {
+            height: 68px;
+            width: bar-row.preferred-width + 12px;
+            x: (root.width - root.side - self.width) / 2;
+            y: root.height - 112px;
+            bar-row := HorizontalLayout {
+                padding: 6px; spacing: 6px; alignment: start;
+                // instance switcher
+                Rectangle {
+                    border-radius: 28px;
+                    background: ita.has-hover || root.menu == "instance" ? #ffffff.with-alpha(0.12) : transparent;
+                    animate background { duration: Theme.quick; }
+                    min-width: ih.preferred-width;
+                    ih := HorizontalLayout {
+                        padding-left: 6px; padding-right: 14px; spacing: 10px; alignment: start;
+                        Image {
+                            width: 44px; height: 44px; y: 6px; source: Lobby.instances[Lobby.selected].planet; image-fit: contain;
+                            transform-rotation: ita.has-hover || root.menu == "instance" ? -14deg : 0deg;
+                            transform-scale: (ita.has-hover ? 1.1 : 1) * 100%;
+                            animate transform-rotation { duration: Theme.slow; easing: ease-out-back; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "Instance"; color: Theme.dim; font-size: 11.5px; font-weight: 600; }
+                            Text { text: Lobby.instances.length > 0 ? Lobby.instances[Lobby.selected].name : "Loading…"; color: Theme.text; font-size: 14.5px; font-weight: 650; max-width: 180px; overflow: elide; }
+                        }
+                        Icon { name: "chev"; width: 16px; height: 16px; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+                    }
+                    ita := TouchArea { clicked => { root.menu = root.menu == "instance" ? "" : "instance"; } mouse-cursor: pointer; }
+                }
+                Rectangle { width: 1px; height: 30px; y: 13px; background: #ffffff.with-alpha(0.14); }
+                // version switcher
+                Rectangle {
+                    border-radius: 28px;
+                    background: vta.has-hover || root.menu == "version" ? #ffffff.with-alpha(0.12) : transparent;
+                    animate background { duration: Theme.quick; }
+                    min-width: vh.preferred-width;
+                    vh := HorizontalLayout {
+                        padding-left: 6px; padding-right: 14px; spacing: 10px; alignment: start;
+                        Rectangle {
+                            width: 44px; height: 44px; y: 6px; border-radius: 22px; background: #ffffff.with-alpha(0.1);
+                            Text { text: Lobby.instances.length > 0 ? Lobby.instances[Lobby.selected].version : ""; color: Theme.text; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "Version"; color: Theme.dim; font-size: 11.5px; font-weight: 600; }
+                            Text { text: Lobby.instances.length > 0 ? Lobby.instances[Lobby.selected].loader : ""; color: Theme.text; font-size: 14.5px; font-weight: 650; }
+                        }
+                        Icon { name: "chev"; width: 16px; height: 16px; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+                    }
+                    vta := TouchArea { clicked => { root.menu = root.menu == "version" ? "" : "version"; } mouse-cursor: pointer; }
+                }
+                // this instance's page
+                Rectangle {
+                    width: 44px; height: 44px; y: (parent.height - self.height) / 2; border-radius: 22px;
+                    background: eta.has-hover ? #ffffff.with-alpha(0.16) : #ffffff.with-alpha(0.08);
+                    animate background { duration: Theme.quick; }
+                    Icon { name: "edit"; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    eta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { if (Lobby.instances.length > 0 && !Lobby.instances[Lobby.selected].placeholder) { Nav.open-instance(Lobby.instances[Lobby.selected].id); } }
+                    }
+                }
+                // Play
+                Rectangle {
+                    height: 56px;
+                    width: pl.preferred-width;
+                    border-radius: 28px;
+                    // the signature moment: press squashes it, release springs it back
+                    property <float> s: pta.pressed ? 0.9 : pta.has-hover ? 1.04 : 1;
+                    animate s { duration: pta.pressed ? 80ms : Theme.slow; easing: pta.pressed ? ease-out : ease-out-elastic; }
+                    transform-scale: s * 100%;
+                    // while the game starts, orbit rings ripple out from the button
+                    property <bool> launching: Lobby.play-state == "starting" && !Theme.reduce-motion;
+                    for r in (launching ? 3 : 0): Rectangle {
+                        property <float> t: mod(animation-tick() / 1ms / 1400 + r / 3, 1);
+                        width: parent.width + self.t * 90px; height: parent.height + self.t * 90px;
+                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                        border-radius: self.height / 2;
+                        border-width: 2px * (1 - self.t) + 0.5px;
+                        border-color: #ffffff.with-alpha(0.55 * (1 - self.t));
+                    }
+                    // a light sweep across it on hover
+                    Rectangle {
+                        clip: true; border-radius: parent.border-radius;
+                        visible: Lobby.play-state != "stop";
+                        property <float> sweep: pta.has-hover ? 1 : 0;
+                        animate sweep { duration: pta.has-hover ? Theme.slow * 1.4 : 0ms; easing: ease-in-out; }
+                        Rectangle {
+                            x: -60px + parent.sweep * (parent.width + 120px); y: -10px; width: 44px; height: parent.height + 20px;
+                            transform-rotation: 18deg;
+                            background: @linear-gradient(90deg, #ffffff.with-alpha(0) 0%, #ffffff.with-alpha(0.9) 50%, #ffffff.with-alpha(0) 100%);
+                            opacity: 0.55;
+                        }
+                    }
+                    background: Lobby.play-state == "stop" ? (pta.has-hover ? #ffffff.with-alpha(0.26) : #ffffff.with-alpha(0.18)) : pta.has-hover ? #ffffff : #eef0f3;
+                    animate background { duration: Theme.quick; }
+                    drop-shadow-blur: 22px;
+                    drop-shadow-color: #ffffff.with-alpha(Lobby.play-state == "stop" ? 0 : 0.16);
+                    opacity: Lobby.play-state == "starting" || Lobby.play-state == "loading" ? 0.8 : 1;
+                    pl := HorizontalLayout {
+                        padding-left: 26px; padding-right: 30px; spacing: 10px; alignment: center;
+                        if Lobby.play-state == "starting" || Lobby.play-state == "loading": Spinner { y: 20px; tint: Theme.ink; }
+                        if Lobby.play-state != "starting" && Lobby.play-state != "loading": Icon {
+                            name: Lobby.play-state == "stop" ? "stop" : "play"; y: 19px; width: 18px; height: 18px;
+                            fill: Lobby.play-state == "stop" ? Theme.text : Theme.ink; stroke-width: 0;
+                        }
+                        Text {
+                            text: Lobby.play-state == "stop" ? "Stop" : Lobby.play-state == "install" ? "Install" : Lobby.play-state == "starting" ? "Starting" : Lobby.play-state == "loading" ? "Loading" : "Play";
+                            color: Lobby.play-state == "stop" ? Theme.text : Theme.ink; font-family: Theme.display; font-size: 18px; font-weight: 750; vertical-alignment: center;
+                        }
+                    }
+                    pta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (Lobby.play-state == "stop") { Lobby.stop(); }
+                            else if (Lobby.play-state == "play" || Lobby.play-state == "install") { Lobby.play(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // the hint to scroll down
+        Rectangle {
+            y: root.height - 34px; height: 24px; x: (root.width - root.side - self.width) / 2; width: hint.preferred-width + 22px;
+            border-radius: 12px;
+            background: #0b0b12.with-alpha(hta.has-hover ? 0.7 : 0.45);
+            animate background { duration: Theme.quick; }
+            hint := HorizontalLayout {
+                x: 11px; width: self.preferred-width; height: parent.height; spacing: 4px;
+                Text { text: "Your instances"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                Icon { name: "down"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; stroke: Theme.text; }
+            }
+            hta := TouchArea { clicked => { root.section = 1; } mouse-cursor: pointer; }
+        }
+
+        // the latest news, bottom left (above the bar's row when there's no room beside it)
+        NewsCarousel {
+            width: 300px; height: 108px;
+            x: 24px;
+            y: bar.x >= self.width + 48px ? bar.y + bar.height - self.height : bar.y - self.height - 14px;
+            opacity: Wardrobe.open ? 0 : 1;
+            animate opacity { duration: Theme.move; }
+        }
+
+        // open the wardrobe (clicking the player does too)
+        if !Wardrobe.open: HorizontalLayout {
+            width: self.preferred-width; height: 24px;
+            x: pv.x + (pv.width - self.width) / 2;
+            y: bar.y - self.height - 12px;
+            spacing: 6px;
+            Icon { name: "shirt"; width: 14px; height: 14px; y: (parent.height - self.height) / 2; stroke: wta.has-hover ? Theme.text : Theme.dim; }
+            Text { text: "Wardrobe"; color: wta.has-hover ? Theme.text : Theme.dim; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+            wta := TouchArea { clicked => { Wardrobe.open = true; } mouse-cursor: pointer; }
+        }
+        if Wardrobe.open: WardrobePanel {
+            width: parent.panel-w;
+            height: min(560px, bar.y - 28px);
+            x: min(pv.x + pv.width + 16px, parent.room - self.width - 16px);
+            y: max(12px, bar.y - self.height - 16px);
+            close => { Wardrobe.open = false; }
+        }
+
+    }
+
+    // ---- your instances ----
+    Rectangle {
+        y: (1 - root.p) * root.height * 0.6;
+        opacity: root.p;
+        visible: self.opacity > 0.01;
+        VerticalLayout {
+            x: 40px; y: 16px; width: root.width - 40px - root.side - 16px; height: root.height - 32px;
+            spacing: 0px; alignment: start;
+            HorizontalLayout {
+                padding-right: root.pill;
+                Text { text: "Your instances"; color: Theme.text; font-family: Theme.display; font-size: 30px; font-weight: 700; horizontal-stretch: 1; }
+                RoundButton { icon: "up"; y: 4px; clicked => { root.section = 0; } }
+            }
+            Rectangle { height: 20px; }
+            Text { text: "Jump back in"; color: Theme.text; font-size: 16px; font-weight: 650; }
+            Rectangle { height: 12px; }
+            // The shelf scrolls sideways (trackpad sideways, Shift + wheel, or the arrows);
+            // a plain wheel always goes up and down between the lobby and here.
+            shelf := Rectangle {
+                height: 236px;
+                clip: true;
+                property <length> content: Lobby.instances.length * 316px + 16px;
+                property <length> max-off: max(0px, self.content - self.width);
+                property <length> off: 0px;
+                property <length> shown-off: clamp(self.off, 0px, self.max-off);
+                animate shown-off { duration: Theme.reduce-motion ? 0ms : 260ms; easing: ease-out; }
+                TouchArea {
+                    scroll-event(e) => {
+                        if (e.delta-x != 0) { shelf.off = clamp(shelf.off - e.delta-x, 0px, shelf.max-off); return accept; }
+                        if (e.modifiers.shift && e.delta-y != 0) { shelf.off = clamp(shelf.off - e.delta-y, 0px, shelf.max-off); return accept; }
+                        reject
+                    }
+                }
+                if shelf.shown-off > 1px: EdgeFade { z: 4; x: 0; height: parent.height; }
+                if shelf.shown-off < shelf.max-off - 1px: EdgeFade { z: 4; right: true; x: round((parent.width - self.width) / 1phx) * 1phx; height: parent.height; }
+                if shelf.shown-off > 1px: RoundButton { z: 5; x: 8px; y: 76px; icon: "left"; clicked => { shelf.off = max(0px, shelf.shown-off - 632px); } }
+                if shelf.shown-off < shelf.max-off - 1px: RoundButton { z: 5; x: shelf.width - 42px; y: 76px; icon: "right"; clicked => { shelf.off = min(shelf.max-off, shelf.shown-off + 632px); } }
+                for inst[i] in Lobby.instances: Rectangle {
+                    // tiles arrive one after another when you scroll down to them
+                    property <float> arrive: root.section == 1 ? 1 : 0;
+                    animate arrive { duration: Theme.slow; delay: Theme.reduce-motion ? 0ms : min(i, 6) * 55ms; easing: ease-out-back; }
+                    x: 6px + i * 316px - shelf.shown-off; y: 6px + (1 - self.arrive) * 46px; width: 300px; height: 226px;
+                    opacity: min(1, self.arrive * 1.3);
+                    Rectangle {
+                        x: 0; y: tta.has-hover ? -5px : 0px; width: 300px; height: 180px; border-radius: 20px; clip: true; background: #000000.with-alpha(0.3);
+                        drop-shadow-blur: tta.has-hover ? 34px : 22px; drop-shadow-color: #000000.with-alpha(tta.has-hover ? 0.55 : 0.4);
+                        transform-scale: (tta.pressed ? 0.97 : tta.has-hover ? 1.025 : 1) * 100%;
+                        animate y, drop-shadow-blur { duration: Theme.spring; easing: ease-out-back; }
+                        Image { width: 100%; height: 100%; source: inst.art; image-fit: cover; image-rendering: pixelated; }
+                        if i == Lobby.selected || inst.running: Glass {
+                            x: 10px; y: 10px; height: 26px; width: badge.preferred-width + 22px;
+                            badge := HorizontalLayout {
+                                x: 9px; spacing: 6px; alignment: start;
+                                Icon { name: inst.running ? "play" : "check"; width: 13px; height: 13px; y: (parent.height - self.height) / 2; }
+                                Text { text: inst.running ? "Playing" : "Selected"; color: Theme.text; font-size: 12px; font-weight: 650; vertical-alignment: center; }
+                            }
+                        }
+                        if !inst.placeholder: Rectangle {
+                            x: parent.width - 44px; y: 10px; width: 34px; height: 34px;
+                            opacity: tta.has-hover ? 1 : 0;
+                            animate opacity { duration: Theme.quick; }
+                            RoundButton { icon: "edit"; clicked => { Nav.open-instance(inst.id); } }
+                        }
+                    }
+                    if i == Lobby.selected: Rectangle {
+                        x: -5px; y: -5px; width: 310px; height: 190px; border-radius: 24px; border-width: 3px; border-color: white;
+                    }
+                    Text { x: 0; y: 192px; text: inst.name; color: Theme.text; font-size: 15px; font-weight: 650; width: 300px; overflow: elide; }
+                    Text { x: 0; y: 212px; text: inst.sub; color: Theme.dim; font-size: 12.5px; width: 300px; overflow: elide; }
+                    tta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Lobby.select(i); }
+                        double-clicked => { Lobby.select(i); Lobby.play(); }
+                    }
+                }
+            }
+            Rectangle { height: 18px; }
+            HorizontalLayout {
+                padding-right: 4px;
+                Text { text: "Your worlds"; color: Theme.text; font-size: 16px; font-weight: 650; horizontal-stretch: 1; vertical-alignment: center; }
+                if Lobby.worlds.length > 0: Rectangle {
+                    width: va.preferred-width + 20px; height: 26px; border-radius: 13px;
+                    background: vata.has-hover ? #ffffff.with-alpha(0.10) : transparent;
+                    animate background { duration: Theme.quick; }
+                    va := HorizontalLayout {
+                        x: 10px; width: self.preferred-width; spacing: 4px;
+                        Text { text: "View all " + Lobby.worlds.length; color: vata.has-hover ? Theme.text : Theme.dim; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Icon { name: "right"; width: 14px; height: 14px; stroke: vata.has-hover ? Theme.text : Theme.dim; } }
+                    }
+                    vata := TouchArea { mouse-cursor: pointer; clicked => { Lobby.all-worlds-open = true; } }
+                }
+            }
+            Rectangle { height: 12px; }
+            wshelf := Rectangle {
+                height: 64px;
+                clip: true;
+                property <length> card: 256px;
+                property <length> content: min(12, Lobby.worlds.length) * (self.card + 12px) - 12px;
+                property <length> max-off: max(0px, self.content - self.width);
+                property <length> off: 0px;
+                property <length> shown-off: clamp(self.off, 0px, self.max-off);
+                animate shown-off { duration: Theme.reduce-motion ? 0ms : 260ms; easing: ease-out; }
+                TouchArea {
+                    scroll-event(e) => {
+                        if (e.delta-x != 0) { wshelf.off = clamp(wshelf.off - e.delta-x, 0px, wshelf.max-off); return accept; }
+                        if (e.modifiers.shift && e.delta-y != 0) { wshelf.off = clamp(wshelf.off - e.delta-y, 0px, wshelf.max-off); return accept; }
+                        reject
+                    }
+                }
+                if Lobby.worlds-loaded && Lobby.worlds.length == 0: Text {
+                    y: 0; height: parent.height; vertical-alignment: center;
+                    text: "Worlds you make show up here, ready to join."; color: Theme.faint; font-size: 13px;
+                }
+                for w[i] in Lobby.worlds: WorldCard {
+                    property <float> arrive: root.section == 1 ? 1 : 0;
+                    animate arrive { duration: Theme.slow; delay: Theme.reduce-motion ? 0ms : (3 + min(i, 6)) * 55ms; easing: ease-out-back; }
+                    visible: i < 12;
+                    w: w;
+                    x: i * (wshelf.card + 12px) - wshelf.shown-off; y: (1 - self.arrive) * 30px;
+                    width: wshelf.card;
+                    opacity: min(1, self.arrive * 1.3);
+                }
+                if wshelf.shown-off > 1px: EdgeFade { x: 0; height: parent.height; }
+                if wshelf.shown-off < wshelf.max-off - 1px: EdgeFade { right: true; x: round((parent.width - self.width) / 1phx) * 1phx; height: parent.height; }
+                if wshelf.shown-off > 1px: RoundButton { x: 4px; y: 15px; icon: "left"; clicked => { wshelf.off = max(0px, wshelf.shown-off - 536px); } }
+                if wshelf.shown-off < wshelf.max-off - 1px: RoundButton { x: wshelf.width - 38px; y: 15px; icon: "right"; clicked => { wshelf.off = min(wshelf.max-off, wshelf.shown-off + 536px); } }
+            }
+            Rectangle { height: 18px; }
+            Text { text: "Start something new"; color: Theme.text; font-size: 16px; font-weight: 650; }
+            Rectangle { height: 12px; }
+            HorizontalLayout {
+                spacing: 12px; alignment: start; height: 64px;
+                for card[ci] in [
+                    { title: "New instance", sub: "Pick a version and loader", icon: "plus" },
+                    { title: "Import", sub: "From another launcher or a file", icon: "download" },
+                    { title: "Modpacks", sub: "Browse them in Discover", icon: "box" },
+                ]: Rectangle {
+                    width: 256px;
+                    border-radius: 16px;
+                    background: nta.has-hover ? #ffffff.with-alpha(0.12) : #ffffff.with-alpha(0.06);
+                    animate background { duration: Theme.quick; }
+                    Rectangle {
+                        x: 8px; y: 8px; width: 48px; height: 48px; border-radius: 10px; background: #ffffff.with-alpha(0.08);
+                        Icon { name: card.icon; width: 22px; height: 22px; x: 13px; y: 13px; stroke: nta.has-hover ? Theme.text : Theme.dim; }
+                    }
+                    VerticalLayout {
+                        x: 68px; width: parent.width - 76px; alignment: center; spacing: 2px;
+                        Text { text: card.title; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
+                        Text { text: card.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+                    }
+                    nta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { if (ci == 0) { Lobby.new-instance(); } else if (ci == 1) { Lobby.import(); } else { Nav.show("discover"); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- menus, rising out of their button ----
+    if root.menu == "instance": InstanceMenu {
+        max-h: bar.y - 24px;
+        x: bar.x; y: bar.y - self.height - 12px;
+        done => { root.menu = ""; }
+    }
+    if root.menu == "version": VersionMenu {
+        max-h: bar.y - 24px;
+        x: bar.x + 200px; y: bar.y - self.height - 12px;
+        done => { root.menu = ""; }
+    }
+}

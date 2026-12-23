@@ -1,0 +1,53 @@
+[package]
+name = "orbit-native"
+version = "0.6.12"
+description = "Orbit Launcher's native (Slint) front end"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "orbit-launcher-native"
+path = "src/main.rs"
+
+[dependencies]
+# The launcher logic: the same Rust backend the Tauri app uses.
+orbit-launcher = { path = ".." }
+slint = { version = "1.19", features = ["unstable-winit-030"] }
+# Same Slint core as above (kept in lockstep): lets the app turn animations back on when Windows
+# has "Animation effects" off, since Orbit has its own Reduce motion setting.
+i-slint-core = "=1.19.1"
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+# Same version as the backend, so its shared HTTP client can be used here.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+chrono = "0.4"
+# Orbit Client's cosmetics data (assets/cosmetics.ocm) is deflated.
+flate2 = "1"
+log = "0.4"
+# Native file and folder pickers (import a modpack file, browse for a launcher folder).
+rfd = { version = "0.18", default-features = false }
+
+# Finding the built-in and dedicated graphics (DXGI), for the launcher's graphics choice.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi"] }
+
+[build-dependencies]
+slint-build = "1.19"
+# Windows manifest: Common Controls v6 (TaskDialogIndirect, used by the backend's dialogs) and DPI awareness.
+embed-manifest = "1.4"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# Release speed with quick rebuilds, for testing: cargo build --profile fast
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

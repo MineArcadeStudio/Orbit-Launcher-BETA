@@ -24,7 +24,11 @@ pub async fn versions_list(
     state: State<'_, AppState>,
     include_snapshots: Option<bool>,
 ) -> Result<Vec<VersionOption>> {
-    let include = include_snapshots.unwrap_or_else(|| false);
+    versions_list_with(&state, include_snapshots.unwrap_or(false)).await
+}
+
+/// [`versions_list`] for any host.
+pub async fn versions_list_with(state: &AppState, include: bool) -> Result<Vec<VersionOption>> {
 
     // Prefer the cached manifest; refresh only when we have nothing.
     let manifest = minecraft::manifest::fetch_manifest(&state.http, &state.paths, false).await?;
@@ -64,6 +68,11 @@ pub async fn loader_versions(
     loader_kind: String,
     game_version: String,
 ) -> Result<Vec<loader::LoaderVersion>> {
+    loader_versions_with(&state, loader_kind, game_version).await
+}
+
+/// [`loader_versions`] for any host.
+pub async fn loader_versions_with(state: &AppState, loader_kind: String, game_version: String) -> Result<Vec<loader::LoaderVersion>> {
     let kind = LoaderKind::parse(&loader_kind)
         .ok_or_else(|| crate::error::LauncherError::msg("Unknown mod loader."))?;
     loader::list_loader_versions(&state.http, kind, &game_version).await

@@ -1,0 +1,353 @@
+// Orbit Launcher, native: the window, the world behind it, the top bar, and which page shows.
+import { Theme, World, Icon, Glass, Logo } from "theme.slint";
+import { Nav, Toasts, ToastItem, Progress, ToastStack, ProgressPill } from "shell.slint";
+import { LobbyPage, AdventPanel, AllWorldsSheet, Lobby, Inst, VerItem, Door } from "lobby.slint";
+import { FriendsSidebar, FriendsPage, SocialOverlays, Social, Friend } from "friends.slint";
+import { AccountCapsule, AccountOverlays, Accounts } from "account.slint";
+import { SettingsPage } from "settings.slint";
+import { DiscoverPage } from "discover.slint";
+import { InstancePage } from "instance.slint";
+import { NewsPage, NewsOverlays } from "news.slint";
+import { CreateOverlays, Create } from "create.slint";
+
+// Rust reaches every area through these globals.
+export { Theme, World, Nav, Toasts, ToastItem, Progress, Lobby, Inst, VerItem, Door, Social, Friend, Accounts, Create }
+export { Person, GroupItem, ChatMsg, GifItem, Party, CallMember, CallInvite } from "friends.slint";
+export { Discover, Hit, Choice, MdBlock, VerRow, UpdRow } from "discover.slint";
+export { ImportRow } from "create.slint";
+export { Prefs, AccountRow, JavaRow, PoolRow, PickItem, FolderRow } from "account.slint";
+export { News, NewsEntry, NewsBlock, Onboarding } from "news.slint";
+export { WorldItem } from "lobby.slint";
+export { Wardrobe, CosmeticItem, Swatch } from "wardrobe.slint";
+export { InstPage, ContentRow, WorldRow, BackupRow, ServerRow, ShotItem, LogLine, PlanetChoice, ScanRow, LoaderChoice } from "instance.slint";
+
+// The shell's own state.
+export global Shell {
+    // The splash shows until Rust says the launcher is ready.
+    in property <bool> ready: false;
+    in property <string> boot-stage: "Starting Orbit…";
+    // December: snowfall.
+    in property <bool> festive: false;
+    in property <int> news-unread;
+    callback drag();
+    callback minimize();
+    callback maximize();
+    callback close-window();
+    // Drag-resize from an edge or corner: "n", "s", "e", "w", "ne", "nw", "se", "sw".
+    callback resize(string);
+    // The friends sidebar on the Play page: its width (drag its left edge) and whether it's tucked away.
+    // Rust loads and saves both.
+    in-out property <length> friends-w: 288px;
+    in-out property <bool> friends-hidden: false;
+    callback layout-changed();
+}
+
+// A top-bar tab: icon + label. The selected one's icon fills in (Material 3), and the white pill
+// behind it is drawn once by the bar and slides between tabs.
+component Tab inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> on;
+    in property <bool> dot;
+    callback clicked;
+    width: t.preferred-width + 28px;
+    t := Text {
+        text: root.label; font-size: 14px; font-weight: 600;
+        color: root.on ? Theme.text : ta.has-hover ? Theme.text.with-alpha(0.85) : Theme.dim;
+        x: 14px; vertical-alignment: center; height: parent.height;
+        animate color { duration: Theme.quick; }
+    }
+    if root.dot: Rectangle { x: parent.width - 11px; y: parent.height / 2 - 9px; width: 6px; height: 6px; border-radius: 3px; background: Theme.text; }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// A page arriving: rises a few pixels and settles, fading in. Each page owns its own content motion.
+// Pages stay loaded once made and are only hidden, so switching tabs never has to rebuild one.
+component PageFrame inherits Rectangle {
+    in property <string> page;
+    callback left();
+    property <bool> here: Nav.page == root.page;
+    visible: self.here;
+    property <bool> on: false;
+    property <float> shown: self.on ? 1 : 0;
+    opacity: min(1, shown * 1.8);
+    animate shown { duration: Theme.reduce-motion || !root.on ? 0ms : 760ms; easing: cubic-bezier(0.2, 0.85, 0.25, 1); }
+    property <int> ticks;
+    changed here => { root.ticks = 0; if (!self.here) { root.on = false; root.left(); } }
+    // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: root.here && !root.on; triggered => { root.ticks += 1; if (root.ticks >= 3) { root.on = true; } } }
+    // slides in from the side it's coming from, settling with a slight zoom
+    property <int> dir: Nav.dir;
+    Rectangle {
+        x: (1 - root.shown) * root.dir * 120px;
+        y: (1 - root.shown) * 18px;
+        transform-origin: { x: self.width / 2, y: self.height / 3 };
+        transform-scale: (0.95 + 0.05 * root.shown) * 100%;
+        @children
+    }
+}
+
+component Snowfall inherits Rectangle {
+    for i in 38: Rectangle {
+        property <float> speed: 0.6 + mod(i * 37, 10) / 12;
+        property <float> drift: mod(i * 53, 17) - 8;
+        property <length> size: (1.5 + mod(i * 29, 4) * 0.6) * 1px;
+        width: size; height: size; border-radius: size / 2;
+        background: #ffffff.with-alpha(0.55 + mod(i * 13, 5) * 0.08);
+        x: mod(i * 97 + animation-tick() / 1ms * drift * 0.0015 + 4000, root.width / 1px) * 1px;
+        y: mod(i * 211 + animation-tick() / 1ms * speed * 0.03, root.height / 1px + 20) * 1px - 10px;
+    }
+}
+
+component Splash inherits Rectangle {
+    background: #0b0d12;
+    Rectangle {
+        width: 200px; height: 200px; x: (parent.width - 200px) / 2; y: parent.height / 2 - 170px;
+        Path {
+            width: 100%; height: 100%; viewbox-width: 200; viewbox-height: 200; stroke: #ffffff.with-alpha(0.2); stroke-width: 1.5px; fill: transparent;
+            commands: "M26 100a74 74 0 1 0 148 0a74 74 0 1 0 -148 0";
+        }
+        Path {
+            width: 100%; height: 100%; viewbox-width: 200; viewbox-height: 200; stroke: #ffffff.with-alpha(0.12); stroke-width: 1.5px; fill: transparent;
+            commands: "M4 100a96 96 0 1 0 192 0a96 96 0 1 0 -192 0";
+        }
+        Rectangle {
+            width: 100%; height: 100%;
+            transform-rotation: Theme.reduce-motion ? 0deg : mod(animation-tick() / 8ms, 360) * 1deg;
+            Rectangle { x: 95.5px; y: 21.5px; width: 9px; height: 9px; border-radius: 4.5px; background: white; }
+        }
+        Rectangle {
+            width: 100%; height: 100%;
+            transform-rotation: Theme.reduce-motion ? 0deg : -mod(animation-tick() / 14ms, 360) * 1deg;
+            Rectangle { x: 97px; y: 1px; width: 6px; height: 6px; border-radius: 3px; background: #ffffff.with-alpha(0.7); }
+        }
+        Path {
+            x: 70px; y: 72px; width: 60px; height: 56px; viewbox-width: 30; viewbox-height: 28; fill: white; stroke-width: 0;
+            commands: "M18 6l2.6 6.6 7 .4-5.4 4.5 1.8 6.9L18 20.5l-6 3.9 1.8-6.9L8.4 13l7-.4zM6 1l1.1 2.8 3 .2-2.3 1.9.8 2.9L6 7.2 3.4 8.8l.8-2.9L1.9 4l3-.2z";
+        }
+    }
+    Text { y: parent.height / 2 + 50px; width: parent.width; text: "orbit"; color: white; font-family: Theme.display; font-size: 40px; font-weight: 700; horizontal-alignment: center; letter-spacing: -1px; }
+    Text { y: parent.height / 2 + 104px; width: parent.width; text: Shell.boot-stage; color: Theme.dim; horizontal-alignment: center; }
+    TouchArea { }
+}
+
+export component AppWindow inherits Window {
+    title: "Orbit Launcher";
+    no-frame: true;
+    // Rust keeps this in step with the real window so the resize edges hide when maximized.
+    in property <bool> maximized-now: false;
+    min-width: 980px;
+    min-height: 640px;
+    background: #0d0f14;
+    default-font-family: Theme.font;
+
+    init => { World.win-w = self.width; World.win-h = self.height; }
+    changed width => { World.win-w = self.width; }
+    changed height => { World.win-h = self.height; }
+
+    // The world: sharp in the lobby; blurred and darker anywhere else.
+    property <float> depth: Nav.page == "play" ? World.depth : 1;
+    animate depth { duration: Theme.reduce-motion ? 0ms : 420ms; easing: ease-out; }
+    // the world drifts against the pointer (parallax)
+    property <float> ppx: Theme.reduce-motion ? 0 : World.px;
+    property <float> ppy: Theme.reduce-motion ? 0 : World.py;
+    animate ppx, ppy { duration: 1200ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    Image {
+        x: -24px - root.ppx * 22px; y: -16px - root.ppy * 14px;
+        width: parent.width + 48px; height: parent.height + 32px; source: World.sharp; image-fit: cover;
+    }
+    Image { width: parent.width; height: parent.height; source: World.blurred; image-fit: cover; opacity: root.depth; }
+    Rectangle { background: #000000.with-alpha(0.12 + root.depth * 0.4); }
+    if Shell.festive && !Theme.reduce-motion && Nav.page == "play" && World.depth < 0.99: Snowfall { opacity: 1 - root.depth * 0.6; }
+
+    // ---- pages (below the 76px top bar) ----
+    // Made one at a time behind the splash, then kept.
+    property <bool> made-discover;
+    property <bool> made-friends;
+    property <bool> made-news;
+    property <bool> made-settings;
+    property <int> making;
+    Timer {
+        interval: 50ms; running: root.making < 5;
+        triggered => {
+            root.making += 1;
+            if (root.making == 2) { root.made-settings = true; }
+            if (root.making == 3) { root.made-friends = true; }
+            if (root.making == 4) { root.made-discover = true; }
+            if (root.making == 5) { root.made-news = true; }
+        }
+    }
+    // takes the keyboard from a text field on a page that's been left
+    nobody := FocusScope { width: 0px; height: 0px; }
+    Rectangle {
+        x: 0; y: 76px; width: parent.width; height: parent.height - 76px;
+        PageFrame { page: "play"; LobbyPage { side: root.friends-open ? root.side-w + 24px : 0px; pill: root.friends-open ? 0px : 56px; } }
+        if Nav.page == "discover" || root.made-discover: PageFrame { page: "discover"; left => { nobody.focus(); }  DiscoverPage { } }
+        if Nav.page == "friends" || root.made-friends: PageFrame { page: "friends"; left => { nobody.focus(); }  FriendsPage { } }
+        if Nav.page == "news" || root.made-news: PageFrame { page: "news"; left => { nobody.focus(); }  NewsPage { } }
+        if Nav.page == "settings" || root.made-settings: PageFrame { page: "settings"; left => { nobody.focus(); }  SettingsPage { } }
+        if Nav.page == "instance": PageFrame { page: "instance"; InstancePage { } }
+    }
+
+    // the friends list rides along on the Play page
+    // The friends list rides along on the Play page. Drag its left edge to resize it, or tuck it
+    // away; on narrow windows it tucks itself away and comes back as a button.
+    property <bool> friends-fit: root.width >= 1060px;
+    property <bool> friends-open: Nav.page == "play" && !Shell.friends-hidden && root.friends-fit;
+    property <length> side-w: clamp(Shell.friends-w, 240px, min(440px, root.width * 0.36));
+    property <float> side-p: root.friends-open ? 1 : 0;
+    animate side-p { duration: Theme.spring; easing: ease-out-back; }
+    if Nav.page == "play" && root.side-p > 0.01: Rectangle {
+        x: root.width - 24px - root.side-w + (1 - root.side-p) * (root.side-w + 30px);
+        y: 82px; width: root.side-w; height: root.height - 82px - 24px;
+        opacity: min(1, root.side-p * 1.5);
+        FriendsSidebar { width: 100%; height: 100%; tuck => { Shell.friends-hidden = true; Shell.layout-changed(); } }
+        // resize grip on the left edge
+        grip := TouchArea {
+            x: -6px; width: 12px; height: parent.height;
+            mouse-cursor: ew-resize;
+            property <length> start-w;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { self.start-w = root.side-w; }
+                if (e.kind == PointerEventKind.up) { Shell.layout-changed(); }
+            }
+            moved => {
+                if (self.pressed) {
+                    Shell.friends-w = clamp(self.start-w - (self.mouse-x - self.pressed-x), 240px, min(440px, root.width * 0.36));
+                }
+            }
+        }
+        Rectangle {
+            x: 0; y: (parent.height - 48px) / 2; width: 4px; height: 48px; border-radius: 2px;
+            background: #ffffff.with-alpha(grip.has-hover || grip.pressed ? 0.6 : 0);
+            animate background { duration: Theme.quick; }
+        }
+    }
+    // when tucked away (or the window is narrow): a Friends button on the right
+    if Nav.page == "play" && root.side-p < 0.99: Glass {
+        x: root.width - 24px - self.width + root.side-p * 120px; y: 88px; height: 44px; width: 44px;
+        opacity: 1 - root.side-p;
+        pressed-look: fta.has-hover;
+        Icon { name: "users"; x: 12px; y: 12px; width: 20px; height: 20px; }
+        // how many friends are online, as a small badge
+        if Social.online-count > 0: Rectangle {
+            x: parent.width - 17px; y: 3px; height: 14px; width: max(14px, oc.preferred-width + 8px); border-radius: 7px; background: Theme.text;
+            oc := Text { text: Social.online-count; color: Theme.ink; font-size: 9.5px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        fta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if (root.friends-fit) { Shell.friends-hidden = false; Shell.layout-changed(); } else { Nav.show("friends"); }
+            }
+        }
+    }
+
+    // ---- top bar ----
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: 76px;
+        TouchArea {
+            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Shell.drag(); } }
+            double-clicked => { Shell.maximize(); }
+        }
+        HorizontalLayout {
+            padding-left: 24px; padding-right: 24px; padding-top: 18px; padding-bottom: 14px; spacing: 16px;
+            Logo { }
+            Rectangle { width: 6px; }
+            tabbar := Rectangle {
+                width: tabs.preferred-width;
+                // Which tab is lit (the instance page belongs to wherever it was opened from).
+                property <string> lit: Nav.page == "instance" ? Nav.back-page : Nav.page;
+                property <length> pill-x: lit == "discover" ? t2.x : lit == "friends" ? t3.x : lit == "news" ? t4.x : lit == "settings" ? t5.x : t1.x;
+                property <length> pill-w: lit == "discover" ? t2.width : lit == "friends" ? t3.width : lit == "news" ? t4.width : lit == "settings" ? t5.width : t1.width;
+                // The pill's two edges travel at different speeds, so it stretches toward where
+                // it's going and then catches up, like something with a bit of give.
+                property <length> lead: self.pill-x;
+                property <length> tail: self.pill-x + self.pill-w;
+                animate lead { duration: Theme.reduce-motion ? 0ms : 300ms; easing: ease-out-back; }
+                animate tail { duration: Theme.reduce-motion ? 0ms : 420ms; easing: ease-out-back; }
+                // the underline under the lit tab
+                Rectangle {
+                    x: min(tabbar.lead, tabbar.tail - 12px) + 14px; y: parent.height - 7px;
+                    width: max(12px, max(tabbar.tail, tabbar.lead + 12px) - min(tabbar.lead, tabbar.tail - 12px)) - 28px;
+                    height: 2px; border-radius: 1px; background: Theme.text;
+                }
+                tabs := HorizontalLayout {
+                    padding: 0px; spacing: 0px; alignment: start;
+                    t1 := Tab { label: "Play"; icon: "game"; on: tabbar.lit == "play"; clicked => { Nav.show("play"); } }
+                    t2 := Tab { label: "Discover"; icon: "compass"; on: tabbar.lit == "discover"; clicked => { Nav.show("discover"); } }
+                    t3 := Tab { label: "Friends"; icon: "users"; on: tabbar.lit == "friends"; dot: Social.requests > 0; clicked => { Nav.show("friends"); } }
+                    t4 := Tab { label: "News"; icon: "news"; on: tabbar.lit == "news"; dot: Shell.news-unread > 0; clicked => { Nav.show("news"); } }
+                    t5 := Tab { label: "Settings"; icon: "settings"; on: tabbar.lit == "settings"; clicked => { Nav.show("settings"); } }
+                }
+            }
+            if Lobby.advent-season: Rectangle { width: 1px; height: 18px; y: (parent.height - self.height) / 2; background: Theme.line; }
+            if Lobby.advent-season: adv := Rectangle {
+                width: advrow.preferred-width + 24px;
+                border-radius: 10px;
+                background: ata.has-hover || Lobby.advent-open ? #ffffff.with-alpha(0.08) : transparent;
+                animate background { duration: Theme.quick; }
+                advrow := HorizontalLayout {
+                    x: 12px; width: self.preferred-width; spacing: 8px;
+                    VerticalLayout { alignment: center; Icon { name: "gift"; width: 16px; height: 16px; stroke: Lobby.advent-open ? Theme.text : Theme.dim; } }
+                    Text { text: "Advent"; font-size: 14px; font-weight: 600; vertical-alignment: center; color: ata.has-hover || Lobby.advent-open ? Theme.text : Theme.dim; animate color { duration: Theme.quick; } }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 20px; width: ltt.preferred-width + 14px; border-radius: 10px; background: #ffffff.with-alpha(0.12);
+                            ltt := Text { text: "Limited time"; color: Theme.text; font-size: 11px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                }
+                ata := TouchArea { mouse-cursor: pointer; clicked => { Lobby.advent-x = self.absolute-position.x; Lobby.advent-open = !Lobby.advent-open; if (Lobby.advent-open) { Lobby.advent-opened(); } } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if Progress.active: ProgressPill { }
+            AccountCapsule { }
+            Rectangle {
+                width: 120px;
+                HorizontalLayout {
+                    padding-top: 4px; padding-bottom: 4px; spacing: 0px;
+                    for b in ["min", "max", "x"]: Rectangle {
+                        width: 40px; border-radius: 8px;
+                        background: wta.has-hover ? (b == "x" ? #e5484d : #ffffff.with-alpha(0.10)) : transparent;
+                        animate background { duration: Theme.quick; }
+                        Icon { name: b; width: 14px; height: 14px; x: 13px; y: (parent.height - self.height) / 2; stroke: wta.has-hover ? Theme.text : Theme.dim; }
+                        wta := TouchArea { clicked => { if (b == "min") { Shell.minimize(); } else if (b == "max") { Shell.maximize(); } else { Shell.close-window(); } } }
+                    }
+                }
+            }
+        }
+    }
+
+    if Lobby.all-worlds-open: AllWorldsSheet { }
+    if Lobby.advent-open && Lobby.advent-season: TouchArea { clicked => { Lobby.advent-open = false; } }
+    if Lobby.advent-open && Lobby.advent-season: AdventPanel { x: max(16px, min(Lobby.advent-x - 8px, root.width - self.width - 16px)); y: 68px; }
+
+    // ---- overlays from each area, then notifications, then the splash ----
+    CreateOverlays { }
+    SocialOverlays { }
+    NewsOverlays { }
+    AccountOverlays { }
+    // ---- resize from the edges and corners (the window has no system frame) ----
+    if !root.maximized-now: Rectangle {
+        property <length> e: 6px;
+        for z in [
+            { d: "n", x: 12px, y: 0px, w: root.width - 24px, h: 6px },
+            { d: "s", x: 12px, y: root.height - 6px, w: root.width - 24px, h: 6px },
+            { d: "w", x: 0px, y: 12px, w: 6px, h: root.height - 24px },
+            { d: "e", x: root.width - 6px, y: 12px, w: 6px, h: root.height - 24px },
+            { d: "nw", x: 0px, y: 0px, w: 12px, h: 12px },
+            { d: "ne", x: root.width - 12px, y: 0px, w: 12px, h: 12px },
+            { d: "sw", x: 0px, y: root.height - 12px, w: 12px, h: 12px },
+            { d: "se", x: root.width - 12px, y: root.height - 12px, w: 12px, h: 12px },
+        ]: TouchArea {
+            x: z.x; y: z.y; width: z.w; height: z.h;
+            mouse-cursor: z.d == "n" || z.d == "s" ? ns-resize : z.d == "e" || z.d == "w" ? ew-resize : z.d == "nw" || z.d == "se" ? nwse-resize : nesw-resize;
+            pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { Shell.resize(z.d); } }
+        }
+    }
+    ToastStack { x: root.width - 364px; y: 90px; width: 340px; height: root.height - 114px; }
+    property <float> splash-fade: Shell.ready ? 0 : 1;
+    animate splash-fade { duration: 380ms; easing: ease-out; }
+    if splash-fade > 0.01: Splash { opacity: root.splash-fade; }
+}

@@ -33,6 +33,11 @@ impl ServerListFile {
 /// The instance's multiplayer server list, as the game would see it.
 #[tauri::command]
 pub async fn servers_list(state: State<'_, AppState>, id: String) -> Result<ServerListFile> {
+    servers_list_with(&state, id).await
+}
+
+/// [`servers_list`] without Tauri.
+pub async fn servers_list_with(state: &AppState, id: String) -> Result<ServerListFile> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let path = ServerList::path_in(&game_dir(&state.paths, &instance));
 
@@ -56,6 +61,11 @@ pub async fn servers_save(
     id: String,
     servers: Vec<ServerEntry>,
 ) -> Result<ServerListFile> {
+    servers_save_with(&state, id, servers).await
+}
+
+/// [`servers_save`] without Tauri.
+pub async fn servers_save_with(state: &AppState, id: String, servers: Vec<ServerEntry>) -> Result<ServerListFile> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let path = ServerList::path_in(&game_dir(&state.paths, &instance));
     let list = ServerList { servers };

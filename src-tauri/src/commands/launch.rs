@@ -6,7 +6,7 @@ use crate::commands::auth::active_account;
 use crate::core::instance::QuickPlay;
 use crate::core::launch::{self, LaunchRequest, LaunchedProcess};
 use crate::error::{LauncherError, Result};
-use crate::state::{AppState, GameSession};
+use crate::state::{AppState, GameSession, Host};
 
 /// Launch an instance. Emits `download://progress` events throughout.
 ///
@@ -23,20 +23,31 @@ pub async fn launch_instance(
     id: String,
     quick_play: Option<QuickPlay>,
 ) -> Result<LaunchedProcess> {
+    let host = Host::from(&app);
+    launch_with(&host, &state, id, quick_play).await
+}
+
+/// [`launch_instance`] for any host: progress and game events go out through `host`.
+pub async fn launch_with(
+    host: &Host,
+    state: &AppState,
+    id: String,
+    quick_play: Option<QuickPlay>,
+) -> Result<LaunchedProcess> {
     // Orbit Client plays its newest release, and every other Fabric instance gets it too.
     // Not while a game of this instance runs: it holds the mod jars open, so they can't be
     // replaced, and the running copy already has them.
     if state.is_running(&id).await {
         log::info!("instance {id} is already running: launching another copy as it is");
     } else if crate::commands::orbit::is_orbit(state.instances.read().await.get(&id)?) {
-        crate::commands::orbit::prepare_launch(&app, &state, &id).await?;
+        crate::commands::orbit::prepare_launch(host, state, &id).await?;
     } else {
-        ensure_loader(&app, &state, &id).await?;
-        crate::commands::orbit::prepare_other_launch(&app, &state, &id).await;
+        ensure_loader(host, state, &id).await?;
+        crate::commands::orbit::prepare_other_launch(host, state, &id).await;
     }
     // FPS mods (Settings > General > Automatic FPS boost); the Orbit Client instance gets them too.
     if !state.is_running(&id).await {
-        crate::commands::performance::prepare_launch(&app, &state, &id).await;
+        crate::commands::performance::prepare_launch(host, state, &id).await;
     }
     let mut instance = state.instances.read().await.get(&id)?.clone();
     // Game settings sync: the shared settings go in before the game reads them (not into a copy that's
@@ -70,8 +81,8 @@ pub async fn launch_instance(
         instance: &instance,
         account: &account,
         settings: &settings,
-        sink: state.sink(&app),
-        events: state.game_sink(&app),
+        sink: state.sink(host),
+        events: state.game_sink(host),
         dry_run: false,
         stop: Some(stop_rx),
         session,
@@ -110,7 +121,7 @@ pub async fn launch_instance(
 /// (created with "install later") or with its profile gone (meta folder cleared, synced
 /// instance), install it now: the newest stable build when none was chosen. Launching
 /// vanilla in its place would silently drop every mod.
-async fn ensure_loader(app: &AppHandle, state: &State<'_, AppState>, id: &str) -> Result<()> {
+async fn ensure_loader(host: &Host, state: &AppState, id: &str) -> Result<()> {
     let instance = state.instances.read().await.get(id)?.clone();
     if instance.loader == crate::core::instance::LoaderKind::Vanilla {
         return Ok(());
@@ -119,9 +130,9 @@ async fn ensure_loader(app: &AppHandle, state: &State<'_, AppState>, id: &str) -
         || crate::core::minecraft::resolve_cached(&state.paths, &instance).is_none();
     if missing {
         log::info!("instance {id}: installing its {} loader before launch", instance.loader.as_str());
-        crate::commands::instance::instance_install_loader(
-            app.clone(),
-            state.clone(),
+        crate::commands::instance::instance_install_loader_with(
+            host,
+            state,
             id.to_string(),
             instance.loader_version.clone(),
             None,
@@ -188,6 +199,11 @@ pub async fn launch_logs(
     id: String,
     lines: Option<usize>,
 ) -> Result<Option<String>> {
+    logs_with(&state, id, lines)
+}
+
+/// [`launch_logs`] without Tauri.
+pub fn logs_with(state: &AppState, id: String, lines: Option<usize>) -> Result<Option<String>> {
     launch::read_latest_log(&state.paths, &id, lines.unwrap_or(400))
 }
 
@@ -205,6 +221,11 @@ pub async fn launch_mark_stopped(state: State<'_, AppState>, id: String) -> Resu
 /// each running one once its process is gone.
 #[tauri::command]
 pub async fn launch_stop(state: State<'_, AppState>, id: String) -> Result<()> {
+    stop_with(&state, id).await
+}
+
+/// [`launch_stop`] without Tauri.
+pub async fn stop_with(state: &AppState, id: String) -> Result<()> {
     let mut stopped = 0;
     let mut kill = Vec::new();
     {
@@ -237,5 +258,10 @@ pub async fn launch_stop(state: State<'_, AppState>, id: String) -> Result<()> {
 /// The instance id of every running game: an instance running twice is listed twice.
 #[tauri::command]
 pub async fn launch_running(state: State<'_, AppState>) -> Result<Vec<String>> {
-    Ok(state.running_games().await)
+    Ok(running_with(&state).await)
+}
+
+/// [`launch_running`] without Tauri.
+pub async fn running_with(state: &AppState) -> Vec<String> {
+    state.running_games().await
 }

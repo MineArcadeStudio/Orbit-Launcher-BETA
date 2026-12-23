@@ -7,7 +7,7 @@ use tauri::{AppHandle, State};
 
 use crate::commands::auth::active_account;
 use crate::error::{LauncherError, Result};
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 fn enc(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
@@ -41,54 +41,89 @@ async fn call_with(state: &AppState, path: String, body: Option<String>) -> Resu
 ///    voice: { host, port, slot, key, device } | null, groups: { id: newest message id }, invites: [{ party, from: { uuid, name }, members, expiresIn }] }`
 #[tauri::command]
 pub async fn party_poll(state: State<'_, AppState>) -> Result<Value> {
-    call(&state, "/party/poll".into()).await
+    party_poll_with(&state).await
+}
+
+/// [`party_poll`] without Tauri.
+pub async fn party_poll_with(state: &AppState) -> Result<Value> {
+    call(state, "/party/poll".into()).await
 }
 
 /// Calls a friend, or invites them to the party you're in.
 #[tauri::command]
 pub async fn party_call(state: State<'_, AppState>, to: String) -> Result<Value> {
-    call(&state, format!("/party/call?to={}", enc(&to))).await
+    party_call_with(&state, &to).await
+}
+
+/// [`party_call`] without Tauri.
+pub async fn party_call_with(state: &AppState, to: &str) -> Result<Value> {
+    call(state, format!("/party/call?to={}", enc(to))).await
 }
 
 #[tauri::command]
 pub async fn party_accept(state: State<'_, AppState>, party: String) -> Result<Value> {
-    call(&state, format!("/party/accept?party={}", enc(&party))).await
+    party_accept_with(&state, &party).await
+}
+
+/// [`party_accept`] without Tauri.
+pub async fn party_accept_with(state: &AppState, party: &str) -> Result<Value> {
+    call(state, format!("/party/accept?party={}", enc(party))).await
 }
 
 #[tauri::command]
 pub async fn party_decline(state: State<'_, AppState>, party: String) -> Result<Value> {
-    call(&state, format!("/party/decline?party={}", enc(&party))).await
+    party_decline_with(&state, &party).await
+}
+
+/// [`party_decline`] without Tauri.
+pub async fn party_decline_with(state: &AppState, party: &str) -> Result<Value> {
+    call(state, format!("/party/decline?party={}", enc(party))).await
 }
 
 #[tauri::command]
 pub async fn party_leave(state: State<'_, AppState>) -> Result<Value> {
+    party_leave_with(&state).await
+}
+
+/// [`party_leave`] without Tauri.
+pub async fn party_leave_with(state: &AppState) -> Result<Value> {
     state.party_voice.stop().await;
-    call(&state, "/party/leave".into()).await
+    call(state, "/party/leave".into()).await
 }
 
 /// Moves your side of the call to the launcher or the game (`to` = "launcher" | "game").
 #[tauri::command]
 pub async fn party_move(state: State<'_, AppState>, to: String) -> Result<Value> {
+    party_move_with(&state, &to).await
+}
+
+/// [`party_move`] without Tauri.
+pub async fn party_move_with(state: &AppState, to: &str) -> Result<Value> {
     if to != "launcher" && to != "game" {
         return Err(LauncherError::msg("Bad device"));
     }
     if to == "game" {
         state.party_voice.stop().await;
     }
-    call(&state, format!("/party/move?to={to}")).await
+    call(state, format!("/party/move?to={to}")).await
 }
 
 /// Groups and GIFs on Party Chat's server: `path` like "/groups/send?group=..." and an optional JSON body.
 /// Only those two parts of the server can be reached this way.
 #[tauri::command]
 pub async fn party_api(state: State<'_, AppState>, path: String, body: Option<Value>) -> Result<Value> {
+    party_api_with(&state, &path, body).await
+}
+
+/// [`party_api`] without Tauri.
+pub async fn party_api_with(state: &AppState, path: &str, body: Option<Value>) -> Result<Value> {
     let allowed = (path.starts_with("/groups/") || path.starts_with("/gifs/"))
         && path.len() < 2048
         && path.chars().all(|c| c.is_ascii_alphanumeric() || "/?&=%-_.,+".contains(c));
     if !allowed {
         return Err(LauncherError::msg("Bad Party Chat request"));
     }
-    call_with(&state, path, body.map(|b| b.to_string())).await
+    call_with(state, path.to_string(), body.map(|b| b.to_string())).await
 }
 
 /// Party Chat's noise suppression, the way Crispy does it: RNNoise (nnnoiseless), a small neural network
@@ -124,6 +159,11 @@ pub fn party_denoise(samples: Vec<f32>, reset: bool) -> Vec<f32> {
 /// The server a running game is on, for Ask to join: sent only to the friend the player let in.
 #[tauri::command]
 pub async fn game_server_address(state: State<'_, AppState>) -> Result<Option<String>> {
+    game_server_address_with(&state).await
+}
+
+/// [`game_server_address`] without Tauri.
+pub async fn game_server_address_with(state: &AppState) -> Result<Option<String>> {
     let running = state.running_games().await;
     let servers = state.game_servers.lock().map(|s| s.clone()).unwrap_or_default();
     Ok(running.iter().rev().find_map(|id| servers.get(id).cloned()))
@@ -132,13 +172,23 @@ pub async fn game_server_address(state: State<'_, AppState>) -> Result<Option<St
 /// Whether a game with Orbit Client is running, so the call dock can offer to move the call there.
 #[tauri::command]
 pub async fn party_game_running(state: State<'_, AppState>) -> Result<bool> {
-    Ok(!party_launcher_audio(state).await?)
+    party_game_running_with(&state).await
+}
+
+/// [`party_game_running`] without Tauri.
+pub async fn party_game_running_with(state: &AppState) -> Result<bool> {
+    Ok(!party_launcher_audio_with(state).await?)
 }
 
 /// Whether the launcher should do the call's audio: not while a game with Orbit Client runs, since the game
 /// takes the call over then (same account, same party).
 #[tauri::command]
 pub async fn party_launcher_audio(state: State<'_, AppState>) -> Result<bool> {
+    party_launcher_audio_with(&state).await
+}
+
+/// [`party_launcher_audio`] without Tauri.
+pub async fn party_launcher_audio_with(state: &AppState) -> Result<bool> {
     let running = state.running_games().await;
     if running.is_empty() {
         return Ok(true);
@@ -148,16 +198,33 @@ pub async fn party_launcher_audio(state: State<'_, AppState>) -> Result<bool> {
 }
 
 #[tauri::command]
-pub async fn party_voice_start(app: AppHandle, state: State<'_, AppState>, host: String, port: u16, slot: u32, key: String) -> Result<()> {
+pub async fn party_voice_start(app: AppHandle, host: String, port: u16, slot: u32, key: String) -> Result<()> {
+    party_voice_start_with(&Host::from(&app), &host, port, slot, &key).await
+}
+
+/// [`party_voice_start`] without Tauri: frames from the party come back as `party-voice` events through `app`.
+pub async fn party_voice_start_with(app: &Host, host: &str, port: u16, slot: u32, key: &str) -> Result<()> {
     if !cfg!(windows) {
         return Err(LauncherError::msg("Party Chat is Windows-only in the beta"));
     }
     let key = base64::engine::general_purpose::STANDARD.decode(key.as_bytes()).map_err(|_| LauncherError::msg("Bad voice key"))?;
-    state.party_voice.start(app, &host, port, slot, &key).await
+    let voice_host = app.clone();
+    match app {
+        Host::Tauri(handle) => {
+            use tauri::Manager;
+            handle.state::<AppState>().party_voice.start(voice_host, host, port, slot, &key).await
+        }
+        Host::Native { state, .. } => state.party_voice.start(voice_host, host, port, slot, &key).await,
+    }
 }
 
 #[tauri::command]
 pub async fn party_voice_stop(state: State<'_, AppState>) -> Result<()> {
+    party_voice_stop_with(&state).await
+}
+
+/// [`party_voice_stop`] without Tauri.
+pub async fn party_voice_stop_with(state: &AppState) -> Result<()> {
     state.party_voice.stop().await;
     Ok(())
 }
@@ -165,7 +232,12 @@ pub async fn party_voice_stop(state: State<'_, AppState>) -> Result<()> {
 /// One 20 ms Opus frame of your voice, encoded by the webview.
 #[tauri::command]
 pub async fn party_voice_send(state: State<'_, AppState>, seq: u16, data: Vec<u8>) -> Result<()> {
-    state.party_voice.send(seq, &data).await
+    party_voice_send_with(&state, seq, &data).await
+}
+
+/// [`party_voice_send`] without Tauri.
+pub async fn party_voice_send_with(state: &AppState, seq: u16, data: &[u8]) -> Result<()> {
+    state.party_voice.send(seq, data).await
 }
 
 #[cfg(test)]

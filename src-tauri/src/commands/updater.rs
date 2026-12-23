@@ -197,9 +197,264 @@ pub fn app_relaunch(app: AppHandle) {
     app.restart();
 }
 
+// ---------- for the native front end ----------
+//
+// The native app has no Tauri updater plugin, so it reads the same public `latest.json` feeds
+// itself, downloads this platform's installer from the public GitHub release (no token), checks it
+// against the SHA-256 digest GitHub publishes for the asset, and runs it only when the player says so.
+
+/// A newer launcher found by [`native_check`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeUpdate {
+    pub version: String,
+    pub current_version: String,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+    pub beta: bool,
+    pub downgrade: bool,
+    /// This platform's installer, as the feed lists it (a GitHub release asset URL).
+    pub asset_url: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Feed {
+    version: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    pub_date: Option<String>,
+    #[serde(default)]
+    platforms: std::collections::HashMap<String, FeedPlatform>,
+}
+
+#[derive(serde::Deserialize)]
+struct FeedPlatform {
+    url: String,
+}
+
+/// The feed's keys for this platform, the installer kind first (as the updater plugin picks them).
+fn platform_keys() -> Vec<String> {
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let arch = std::env::consts::ARCH;
+    let base = format!("{os}-{arch}");
+    let kind = match os {
+        "windows" => Some("nsis"),
+        "linux" => Some("appimage"),
+        _ => None,
+    };
+    kind.map(|k| format!("{base}-{k}")).into_iter().chain([base]).collect()
+}
+
+/// Only the launcher's own public release repos.
+const RELEASE_REPOS: [&str; 2] = ["MineArcadeStudio/Orbit-Launcher/", "MineArcadeStudio/Orbit-Launcher-BETA/"];
+
+fn trusted_asset_api_url(url: &str) -> bool {
+    RELEASE_REPOS.iter().any(|repo| url.starts_with(&format!("https://api.github.com/repos/{repo}releases/assets/")))
+}
+
+fn trusted_download_url(url: &str) -> bool {
+    RELEASE_REPOS.iter().any(|repo| url.starts_with(&format!("https://github.com/{repo}releases/download/")))
+}
+
+async fn native_feed(state: &AppState, feed: &str, current: &str, any_other_version: bool) -> Result<Option<NativeUpdate>> {
+    let feed: Feed = crate::core::download::get_json(&state.http, feed).await?;
+    let (Some(remote), Some(here)) = (parse(&feed.version), parse(current)) else {
+        return Err(LauncherError::msg("The update feed has a version this launcher can't read."));
+    };
+    let wanted = if any_other_version { remote != here } else { remote > here };
+    if !wanted {
+        return Ok(None);
+    }
+    // Still being published: no build for this platform yet.
+    let Some(asset_url) = platform_keys().iter().find_map(|k| feed.platforms.get(k)).map(|p| p.url.clone()) else {
+        log::info!("updater: {} has no build for this platform yet", feed.version);
+        return Ok(None);
+    };
+    Ok(Some(NativeUpdate {
+        beta: is_beta_build(&feed.version),
+        downgrade: remote < here,
+        version: feed.version,
+        current_version: current.to_string(),
+        notes: feed.notes,
+        pub_date: feed.pub_date,
+        asset_url,
+    }))
+}
+
+/// [`updater_check`] for the native app: the same feeds and channel rules, `current` being the
+/// running build's version.
+pub async fn native_check(state: &AppState, current: &str) -> Result<Option<NativeUpdate>> {
+    let beta_tester = state.settings.read().await.beta_tester;
+    if !beta_tester {
+        return native_feed(state, STABLE_FEED, current, is_beta_build(current)).await;
+    }
+    let (a, b) = (native_feed(state, STABLE_FEED, current, false).await, native_feed(state, BETA_FEED, current, false).await);
+    match (a, b) {
+        (Err(error), Err(_)) => Err(error),
+        (Ok(found), Err(error)) | (Err(error), Ok(found)) => {
+            log::warn!("updater: one feed failed: {error}");
+            Ok(found)
+        }
+        (Ok(Some(a)), Ok(Some(b))) => Ok(Some(if parse(&b.version) > parse(&a.version) { b } else { a })),
+        (Ok(a), Ok(b)) => Ok(a.or(b)),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AssetInfo {
+    name: String,
+    size: u64,
+    #[serde(default)]
+    digest: Option<String>,
+    browser_download_url: String,
+}
+
+/// Download the update's installer into a temporary folder and check it. `progress(downloaded, total)`
+/// is called as it comes in. Returns the installer's path.
+pub async fn native_download(
+    state: &AppState,
+    update: &NativeUpdate,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    if !trusted_asset_api_url(&update.asset_url) {
+        return Err(LauncherError::msg("This update isn't from Orbit's releases, so it wasn't downloaded."));
+    }
+    let asset: AssetInfo = state
+        .http
+        .get(&update.asset_url)
+        .header("User-Agent", crate::USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?
+        .error_for_status()
+        .map_err(fail)?
+        .json()
+        .await?;
+    let expected = asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| LauncherError::msg("This update can't be checked, so it wasn't downloaded. Get it from GitHub instead."))?;
+    if !crate::core::path_security::is_safe_filename(&asset.name) || !trusted_download_url(&asset.browser_download_url) {
+        return Err(LauncherError::msg("This update isn't from Orbit's releases, so it wasn't downloaded."));
+    }
+
+    let dir = std::env::temp_dir().join(format!("orbit-update-{}", update.version.replace(['/', '\\'], "")));
+    std::fs::create_dir_all(&dir)?;
+    let dest = dir.join(&asset.name);
+    // Already downloaded and intact: nothing to do.
+    if dest.is_file() {
+        if let Ok(bytes) = std::fs::read(&dest) {
+            if format!("{:x}", Sha256::digest(&bytes)) == expected {
+                progress(asset.size, Some(asset.size));
+                return Ok(dest);
+            }
+        }
+    }
+    let part = dir.join(format!("{}.part", asset.name));
+    let mut response = state
+        .http
+        .get(&asset.browser_download_url)
+        .header("User-Agent", crate::USER_AGENT)
+        .timeout(std::time::Duration::from_secs(900))
+        .send()
+        .await?
+        .error_for_status()
+        .map_err(fail)?;
+    let total = response.content_length().or(Some(asset.size)).filter(|t| *t > 0);
+    let mut file = std::fs::File::create(&part)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0u64;
+    progress(0, total);
+    while let Some(chunk) = response.chunk().await? {
+        file.write_all(&chunk)?;
+        hasher.update(&chunk);
+        downloaded += chunk.len() as u64;
+        progress(downloaded, total);
+    }
+    file.flush()?;
+    drop(file);
+    if format!("{:x}", hasher.finalize()) != expected {
+        let _ = std::fs::remove_file(&part);
+        return Err(LauncherError::msg("The download was damaged. Try again."));
+    }
+    let _ = std::fs::remove_file(&dest);
+    std::fs::rename(&part, &dest)?;
+    log::info!("updater: downloaded {} for {}", asset.name, update.version);
+    Ok(dest)
+}
+
+/// Start a downloaded installer. On Windows it runs (through Orbit Setup when the launcher has it,
+/// like the regular update) and the launcher should quit, returning `true`; elsewhere its folder opens.
+pub fn native_run_installer(installer: &std::path::Path, from: &str, to: &str) -> Result<bool> {
+    let dir = installer.parent().ok_or_else(|| LauncherError::msg("The installer has no folder."))?;
+    if !installer.starts_with(std::env::temp_dir()) || !installer.is_file() {
+        return Err(LauncherError::msg("The installer isn't where the launcher put it. Download the update again."));
+    }
+    #[cfg(windows)]
+    {
+        let setup = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join("orbit-setup.exe")))
+            .filter(|p| p.exists());
+        if let Some(setup) = setup {
+            let copy = dir.join("orbit-setup.exe");
+            std::fs::copy(&setup, &copy)?;
+            std::process::Command::new(&copy)
+                .arg("--update")
+                .arg(installer)
+                .args(["--from", from, "--to", to])
+                .args(["--wait-pid", &std::process::id().to_string()])
+                .current_dir(dir)
+                .spawn()?;
+        } else {
+            std::process::Command::new(installer).current_dir(dir).spawn()?;
+        }
+        log::info!("updater: started the installer for {to}");
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (from, to);
+        tauri_plugin_opener::reveal_item_in_dir(installer).map_err(fail)?;
+        Ok(false)
+    }
+}
+
+/// Open a web page in the browser (http and https only).
+pub fn native_open_url(url: &str) -> Result<()> {
+    let url = url.trim();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(LauncherError::msg("Only http:// and https:// links can be opened."));
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(fail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_update_urls_are_checked() {
+        assert!(trusted_asset_api_url("https://api.github.com/repos/MineArcadeStudio/Orbit-Launcher/releases/assets/1"));
+        assert!(trusted_asset_api_url("https://api.github.com/repos/MineArcadeStudio/Orbit-Launcher-BETA/releases/assets/1"));
+        assert!(!trusted_asset_api_url("https://api.github.com/repos/MineArcadeStudio/Orbit-Launcher-EVIL/releases/assets/1"));
+        assert!(!trusted_asset_api_url("https://example.com/repos/MineArcadeStudio/Orbit-Launcher/releases/assets/1"));
+        assert!(trusted_download_url("https://github.com/MineArcadeStudio/Orbit-Launcher/releases/download/v0.6.11/x.exe"));
+        assert!(!trusted_download_url("https://github.com/someone/Orbit-Launcher/releases/download/v0.6.11/x.exe"));
+        assert!(platform_keys().len() >= 1);
+    }
 
     #[test]
     fn beta_builds_are_told_apart() {

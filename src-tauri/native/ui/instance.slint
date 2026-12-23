@@ -1,0 +1,1067 @@
+// One instance's page: its planet, name and Play up top, then Content, Worlds, Servers, Screenshots,
+// Logs and Settings. Opened with Nav.open-instance(id); Back returns to Nav.back-page.
+import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, Segmented, TabStrip, Slider, Spinner, SettingRow, Group, EmptyState, Sheet, Scroll } from "theme.slint";
+import { Nav } from "shell.slint";
+import { ListView } from "std-widgets.slint";
+
+// header: true rows are section titles inside the list ("Mods 12").
+export struct ContentRow { path: string, title: string, sub: string, kind: string, enabled: bool, busy: bool, icon: image, has-icon: bool, header: bool }
+export struct WorldRow { name: string, sub: string, icon: image, has-icon: bool }
+export struct BackupRow { name: string, world: string, sub: string, header: bool, missing: bool }
+export struct ServerRow { name: string, address: string, sub: string, icon: image, has-icon: bool, hidden: bool, textures: bool }
+export struct ShotItem { name: string, sub: string, thumb: image, ready: bool }
+// tone: 0 plain, 1 warning, 2 error, 3 quiet (debug, launcher lines)
+export struct LogLine { text: string, tone: int }
+export struct PlanetChoice { kind: string, label: string, art: image }
+// tone: 0 info, 1 warning, 2 critical
+export struct ScanRow { file: string, verdict: string, detail: string, tone: int }
+export struct LoaderChoice { version: string, label: string }
+
+export global InstPage {
+    // ---- header ----
+    in property <string> state: "loading"; // loading | ready | error
+    in property <string> error;
+    in property <string> name;
+    in property <string> version-line;
+    in property <string> meta-line;
+    in property <image> planet;
+    in property <string> planet-kind;
+    in property <[PlanetChoice]> planets;
+    in property <bool> running;
+    in property <bool> launching;
+    in property <bool> working; // duplicate / export / delete / rename in flight
+    in-out property <int> tab: 0;
+    callback tab-changed(int);
+    callback back();
+    callback retry();
+    callback play();
+    callback stop();
+    callback open-folder();
+    callback rename(string);
+    callback pick-planet(string);
+    callback duplicate();
+    callback export();
+    callback delete(bool);
+    callback scan();
+
+    // ---- content ----
+    in property <string> content-state: "loading"; // loading | ready | error
+    in property <string> content-error;
+    in property <[ContentRow]> content;
+    in property <int> content-total;
+    in property <bool> importing;
+    in-out property <int> content-filter: 0;
+    in-out property <string> content-query;
+    callback content-search(string);
+    callback content-filter-changed(int);
+    callback toggle-content(string, bool);
+    callback delete-content(string);
+    callback add-content();
+    callback add-files();
+    callback refresh-content();
+
+    // ---- worlds ----
+    in property <string> worlds-state: "loading";
+    in property <string> worlds-error;
+    in property <[WorldRow]> worlds;
+    in property <[BackupRow]> backups;
+    in property <int> backup-count;
+    in property <string> worlds-busy; // "backup:<world>", "restore:<file>", "delete:<file>"
+    callback play-world(string);
+    callback backup-world(string);
+    callback reveal-world(string);
+    callback restore-backup(string);
+    callback delete-backup(string);
+    callback open-saves();
+    callback open-backups();
+    callback refresh-worlds();
+
+    // ---- servers ----
+    in property <string> servers-state: "loading";
+    in property <string> servers-error;
+    in property <[ServerRow]> servers;
+    in property <bool> servers-dirty;
+    in property <bool> servers-saving;
+    in property <string> servers-path;
+    // index -1 adds; returns a problem to show, or "" when it went in.
+    callback server-apply(int, string, string, bool, bool) -> string;
+    callback server-join(int);
+    callback server-move(int, int);
+    callback server-remove(int);
+    callback servers-save();
+    callback servers-revert();
+    callback open-servers-folder();
+    callback refresh-servers();
+
+    // ---- screenshots ----
+    in property <string> shots-state: "loading";
+    in property <string> shots-error;
+    in property <[ShotItem]> shots;
+    in-out property <int> viewer: -1;
+    in property <image> viewer-image;
+    in property <bool> viewer-loading;
+    callback open-shot(int);
+    callback delete-shot(string);
+    callback reveal-shot(string);
+    callback open-shots-folder();
+    callback refresh-shots();
+
+    // ---- logs ----
+    in property <[LogLine]> log;
+    in property <int> log-count;
+    in property <bool> log-loading;
+    in property <string> log-note;
+    callback load-log();
+    callback copy-log();
+    callback clear-log();
+    callback open-logs();
+
+    // ---- scan ----
+    in-out property <bool> scan-open;
+    in property <bool> scan-busy;
+    in property <string> scan-title;
+    in property <string> scan-body;
+    in property <[ScanRow]> scan-rows;
+
+    // ---- settings (saved a moment after each change) ----
+    in property <float> total-mb: 16384;
+    in-out property <float> mem-max: 4096;
+    in-out property <float> mem-min: 1024;
+    in-out property <string> java-path;
+    in-out property <string> jvm-args;
+    in-out property <string> game-args;
+    in-out property <string> game-dir;
+    in-out property <string> env-vars;
+    in-out property <string> notes;
+    in-out property <string> group;
+    in-out property <string> width-text;
+    in-out property <string> height-text;
+    in-out property <bool> fullscreen;
+    in-out property <bool> sync-options: true;
+    in-out property <int> quick-play: 0;
+    in-out property <string> quick-value;
+    in property <string> save-status;
+    in property <bool> save-problem;
+    callback settings-changed();
+    callback mem-moved(bool); // true: the maximum moved
+    callback browse-java();
+    in property <string> loader-name; // "" for vanilla
+    in property <string> loader-installed;
+    in property <string> loader-state: "loading"; // loading | ready | error
+    in property <string> loader-error;
+    in property <[LoaderChoice]> loader-versions;
+    in-out property <int> loader-pick: -1;
+    in property <bool> loader-installing;
+    callback load-loader-versions();
+    callback install-loader();
+}
+
+// Buttons keep their own width in a row; the text beside them takes the room.
+component Btn inherits Button { horizontal-stretch: 0; }
+
+// The more button: three dots drawn here (the outline icon set has no dots that show).
+component MoreButton inherits Glass {
+    callback clicked;
+    width: 34px;
+    height: 34px;
+    pressed-look: mta.has-hover;
+    for i in 3: Rectangle { x: 10px + i * 5.5px; y: 15.5px; width: 3px; height: 3px; border-radius: 1.5px; background: Theme.text; }
+    mta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// A switch that always shows the model's value (Toggle keeps its own once clicked).
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback flip(bool);
+    width: 44px;
+    height: 26px;
+    border-radius: 13px;
+    opacity: enabled ? 1 : 0.5;
+    background: on ? Theme.text : #ffffff.with-alpha(0.16);
+    animate background { duration: Theme.quick; }
+    Rectangle {
+        y: 3px; x: root.on ? 21px : 3px; width: 20px; height: 20px; border-radius: 10px;
+        background: root.on ? #15161a : #ffffff;
+        animate x { duration: Theme.reduce-motion ? 0ms : Theme.quick; easing: ease-out; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.flip(!root.on); } mouse-cursor: pointer; }
+}
+
+// A multi-line text box (arguments, notes).
+component TextArea inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> mono: true;
+    callback edited();
+    height: 86px;
+    border-radius: 14px;
+    background: #000000.with-alpha(0.22);
+    border-width: ti.has-focus ? 1px : 0px;
+    border-color: #ffffff.with-alpha(0.35);
+    clip: true;
+    ti := TextInput {
+        x: 14px; y: 10px; width: parent.width - 28px; height: parent.height - 20px;
+        single-line: false; wrap: word-wrap;
+        color: Theme.text; font-size: 12.5px;
+        font-family: root.mono ? "Cascadia Mono" : Theme.font;
+        text <=> root.text;
+        edited => { root.edited(); }
+    }
+    if root.text == "": Text { x: 14px; y: 10px; text: root.placeholder; color: Theme.faint; font-size: 12.5px; font-family: root.mono ? "Cascadia Mono" : Theme.font; }
+}
+
+// A rounded square for list icons: the image if there is one, an outline icon if not.
+component Thumb inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-image;
+    in property <string> icon: "box";
+    in property <bool> pixelated: false;
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    clip: true;
+    background: #ffffff.with-alpha(0.07);
+    if root.has-image: Image { width: 100%; height: 100%; source: root.source; image-fit: cover; image-rendering: root.pixelated ? ImageRendering.pixelated : ImageRendering.smooth; }
+    if !root.has-image: Icon { name: root.icon; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; stroke: Theme.dim; }
+}
+
+// One line of the more menu.
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 38px;
+    border-radius: 13px;
+    opacity: enabled ? 1 : 0.45;
+    background: ta.has-hover && enabled ? (danger ? Theme.danger.with-alpha(0.16) : #ffffff.with-alpha(0.1)) : transparent;
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 14px; spacing: 11px; alignment: start;
+        VerticalLayout { alignment: center; Icon { name: root.icon; width: 15px; height: 15px; stroke: root.danger ? Theme.danger : Theme.dim; } }
+        Text { text: root.text; color: root.danger ? Theme.danger : Theme.text; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+// A section title inside a tab, with room for buttons on the right.
+component SectionHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> trail;
+    height: 36px;
+    spacing: 8px;
+    Text { text: root.title; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+    Text { text: root.trail; color: Theme.faint; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+    @children
+}
+
+// A small note above a list (the game is running, ...).
+component Note inherits Rectangle {
+    in property <string> text;
+    height: nl.preferred-height;
+    border-radius: 14px;
+    background: #ffffff.with-alpha(0.06);
+    nl := HorizontalLayout {
+        padding: 10px; padding-left: 12px; spacing: 10px;
+        VerticalLayout { alignment: start; Icon { name: "info"; width: 15px; height: 15px; stroke: Theme.dim; } }
+        Text { text: root.text; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+}
+
+// A list row's surface: hover tint, 14px corners.
+component Row inherits Rectangle {
+    in property <length> row-height: 56px;
+    out property <bool> hovered: rta.has-hover;
+    height: row-height;
+    border-radius: 14px;
+    background: rta.has-hover ? #ffffff.with-alpha(0.05) : transparent;
+    animate background { duration: Theme.quick; }
+    rta := TouchArea { }
+    @children
+}
+
+// ---------------- the tabs ----------------
+
+component ContentTab inherits Rectangle {
+    callback ask-delete(string, string);
+    VerticalLayout {
+        padding: 16px; padding-bottom: 6px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px; height: 38px;
+            TextField {
+                min-width: 150px; max-width: 280px; horizontal-stretch: 1;
+                icon: "search"; placeholder: "Search installed content";
+                text <=> InstPage.content-query;
+                edited(t) => { InstPage.content-search(t); }
+            }
+            Segmented {
+                options: ["All", "Mods", "Resource packs", "Shaders", "Data packs"];
+                current <=> InstPage.content-filter;
+                changed(i) => { InstPage.content-filter-changed(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; IconButton { icon: "refresh"; clicked => { InstPage.refresh-content(); } } }
+            Btn { text: "Add files"; icon: "upload"; busy: InstPage.importing; clicked => { InstPage.add-files(); } }
+            Btn { text: "Add content"; icon: "compass"; primary: true; clicked => { InstPage.add-content(); } }
+        }
+        if InstPage.content-state == "loading": EmptyState { loading: true; title: "Looking through this instance…"; vertical-stretch: 1; }
+        if InstPage.content-state == "error": EmptyState {
+            icon: "alert"; title: "Couldn't read this instance's content"; body: InstPage.content-error; vertical-stretch: 1;
+            Btn { text: "Try again"; clicked => { InstPage.refresh-content(); } }
+        }
+        if InstPage.content-state == "ready" && InstPage.content.length == 0: EmptyState {
+            vertical-stretch: 1; icon: "box";
+            title: InstPage.content-query != "" ? "Nothing matches your search" : InstPage.content-total == 0 ? "No content installed" : "Nothing of this kind installed";
+            body: InstPage.content-query != "" ? "Try another name." : "";
+        }
+        if InstPage.content-state == "ready" && InstPage.content.length > 0: Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start; spacing: 2px; padding-bottom: 10px;
+                for r in InstPage.content: Rectangle {
+                    height: r.header ? 34px : 56px;
+                    if r.header: Text { x: 10px; y: 10px; text: r.title; color: Theme.dim; font-size: 13px; font-weight: 700; }
+                    if !r.header: Row {
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 12px;
+                            VerticalLayout { alignment: center; Thumb { source: r.icon; has-image: r.has-icon; icon: r.kind == "shader" ? "sun" : r.kind == "resourcepack" ? "image" : r.kind == "datapack" ? "globe" : "box"; opacity: r.enabled ? 1 : 0.5; } }
+                            VerticalLayout {
+                                alignment: center; horizontal-stretch: 1; spacing: 1px;
+                                HorizontalLayout {
+                                    spacing: 8px; alignment: start;
+                                    Text { text: r.title; color: r.enabled ? Theme.text : Theme.dim; font-size: 13.5px; font-weight: 650; overflow: elide; }
+                                    if !r.enabled: Rectangle {
+                                        width: dl.preferred-width + 14px; height: 18px; y: 1px; border-radius: 9px; background: #ffffff.with-alpha(0.09);
+                                        dl := Text { text: "Off"; color: Theme.dim; font-size: 11px; font-weight: 650; x: 7px; height: 100%; vertical-alignment: center; }
+                                    }
+                                }
+                                Text { text: r.sub; color: Theme.faint; font-size: 12px; overflow: elide; }
+                            }
+                            if r.busy: VerticalLayout { alignment: center; Spinner { } }
+                            VerticalLayout { alignment: center; Switch { on: r.enabled; enabled: !r.busy; flip(v) => { InstPage.toggle-content(r.path, v); } } }
+                            VerticalLayout { alignment: center; IconButton { icon: "trash"; danger: true; clicked => { root.ask-delete(r.path, r.title); } } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component WorldsTab inherits Rectangle {
+    callback ask-restore(string, string);
+    callback ask-delete(string);
+    if InstPage.worlds-state == "loading": EmptyState { loading: true; title: "Looking through this instance's worlds…"; width: 100%; height: 100%; }
+    if InstPage.worlds-state == "error": EmptyState {
+        width: 100%; height: 100%; icon: "alert"; title: "Couldn't read the worlds"; body: InstPage.worlds-error;
+        Btn { text: "Try again"; clicked => { InstPage.refresh-worlds(); } }
+    }
+    if InstPage.worlds-state == "ready": Scroll {
+        VerticalLayout {
+            alignment: start; padding: 16px; spacing: 6px;
+            if InstPage.running: Note { text: "Minecraft is playing this instance and writing to its worlds, so backing up and restoring wait until the game closes. Backups can still be deleted."; }
+            SectionHead {
+                title: "Worlds"; trail: InstPage.worlds.length == 0 ? "none yet" : InstPage.worlds.length == 1 ? "1 world" : InstPage.worlds.length + " worlds";
+                VerticalLayout { alignment: center; IconButton { icon: "refresh"; clicked => { InstPage.refresh-worlds(); } } }
+                Btn { height: 32px; text: "Open saves"; icon: "folder"; enabled: InstPage.worlds.length > 0; clicked => { InstPage.open-saves(); } }
+            }
+            if InstPage.worlds.length == 0: EmptyState { icon: "globe"; title: "No worlds yet"; body: "Worlds show up here once you've played this instance."; }
+            for w in InstPage.worlds: Row {
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 12px;
+                    VerticalLayout { alignment: center; Thumb { source: w.icon; has-image: w.has-icon; icon: "globe"; pixelated: true; } }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1; spacing: 1px;
+                        Text { text: w.name; color: Theme.text; font-size: 13.5px; font-weight: 650; overflow: elide; }
+                        Text { text: w.sub; color: Theme.faint; font-size: 12px; overflow: elide; }
+                    }
+                    VerticalLayout { alignment: center; Btn { height: 32px; text: "Play"; icon: "play"; enabled: !InstPage.running && !InstPage.launching; clicked => { InstPage.play-world(w.name); } } }
+                    VerticalLayout { alignment: center; Btn { height: 32px; text: "Back up"; icon: "download"; enabled: !InstPage.running && InstPage.worlds-busy == ""; busy: InstPage.worlds-busy == "backup:" + w.name; clicked => { InstPage.backup-world(w.name); } } }
+                    VerticalLayout { alignment: center; IconButton { icon: "folder"; clicked => { InstPage.reveal-world(w.name); } } }
+                }
+            }
+            Rectangle { height: 10px; }
+            SectionHead {
+                title: "Backups"; trail: InstPage.backup-count == 0 ? "none yet" : InstPage.backup-count == 1 ? "1 backup" : InstPage.backup-count + " backups";
+                Btn { height: 32px; text: "Open backups"; icon: "folder"; enabled: InstPage.backup-count > 0; clicked => { InstPage.open-backups(); } }
+            }
+            if InstPage.backup-count == 0: EmptyState { icon: "download"; title: "No backups yet"; body: "Back up a world and it's kept here as a zip, ready to put back if something goes wrong."; }
+            for b in InstPage.backups: Rectangle {
+                height: b.header ? 32px : 52px;
+                if b.header: HorizontalLayout {
+                    padding-left: 10px; spacing: 8px; alignment: start;
+                    Text { text: b.world; color: Theme.dim; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    if b.missing: Text { text: "· not in this instance anymore"; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+                }
+                if !b.header: Row {
+                    row-height: 52px;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 12px;
+                        VerticalLayout { alignment: center; Thumb { width: 34px; height: 34px; has-image: false; icon: "download"; } }
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1; spacing: 1px;
+                            Text { text: b.name; color: Theme.text; font-size: 12.5px; font-weight: 600; overflow: elide; font-family: "Cascadia Mono"; }
+                            Text { text: b.sub; color: Theme.faint; font-size: 12px; overflow: elide; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                height: 32px; text: "Restore"; icon: "refresh";
+                                enabled: !InstPage.running && InstPage.worlds-busy == ""; busy: InstPage.worlds-busy == "restore:" + b.name;
+                                clicked => { root.ask-restore(b.name, b.world); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            if InstPage.worlds-busy == "delete:" + b.name: Spinner { }
+                            if InstPage.worlds-busy != "delete:" + b.name: IconButton { icon: "trash"; danger: true; clicked => { root.ask-delete(b.name); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ServersTab inherits Rectangle {
+    callback edit(int);
+    callback ask-remove(int);
+    VerticalLayout {
+        padding: 16px; padding-bottom: 12px; spacing: 10px;
+        HorizontalLayout {
+            spacing: 10px; height: 38px;
+            Btn { text: "Add server"; icon: "plus"; clicked => { root.edit(-1); } }
+            Text {
+                text: InstPage.servers.length == 0 ? "" : InstPage.servers.length == 1 ? "1 server in the game's list" : InstPage.servers.length + " servers in the game's list";
+                color: Theme.dim; vertical-alignment: center; horizontal-stretch: 1;
+            }
+            if InstPage.servers-dirty: Text { text: "Unsaved changes"; color: Theme.text; font-weight: 600; vertical-alignment: center; }
+            Btn { text: "Revert"; enabled: InstPage.servers-dirty && !InstPage.servers-saving; clicked => { InstPage.servers-revert(); } }
+            Btn { text: "Save"; icon: "check"; primary: true; enabled: InstPage.servers-dirty && !InstPage.running; busy: InstPage.servers-saving; clicked => { InstPage.servers-save(); } }
+        }
+        if InstPage.running && InstPage.servers-state == "ready": Note { text: "Minecraft rewrites its server list while it runs, so saving waits until the game closes. Your edits stay here until then."; }
+        if InstPage.servers-state == "loading": EmptyState { loading: true; title: "Reading the server list…"; vertical-stretch: 1; }
+        if InstPage.servers-state == "error": EmptyState {
+            vertical-stretch: 1; icon: "alert"; title: "Couldn't read the server list"; body: InstPage.servers-error;
+            Btn { text: "Try again"; clicked => { InstPage.refresh-servers(); } }
+        }
+        if InstPage.servers-state == "ready" && InstPage.servers.length == 0: EmptyState {
+            vertical-stretch: 1; icon: "server"; title: "No multiplayer servers";
+            body: "Servers you add here show up in the game's multiplayer screen, and servers you add in game show up here.";
+            Btn { text: "Add server"; icon: "plus"; primary: true; clicked => { root.edit(-1); } }
+        }
+        if InstPage.servers-state == "ready" && InstPage.servers.length > 0: Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start; spacing: 2px;
+                for s[i] in InstPage.servers: Row {
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 10px;
+                        VerticalLayout { alignment: center; Thumb { source: s.icon; has-image: s.has-icon; icon: "server"; pixelated: true; } }
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1; spacing: 1px;
+                            Text { text: s.name; color: Theme.text; font-size: 13.5px; font-weight: 650; overflow: elide; }
+                            Text { text: s.sub; color: Theme.faint; font-size: 12px; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Btn { height: 32px; text: "Join"; icon: "play"; enabled: !InstPage.running && !InstPage.launching && s.address != ""; clicked => { InstPage.server-join(i); } } }
+                        VerticalLayout { alignment: center; IconButton { icon: "up"; opacity: i == 0 ? 0.3 : 1; clicked => { InstPage.server-move(i, -1); } } }
+                        VerticalLayout { alignment: center; IconButton { icon: "down"; opacity: i == InstPage.servers.length - 1 ? 0.3 : 1; clicked => { InstPage.server-move(i, 1); } } }
+                        VerticalLayout { alignment: center; IconButton { icon: "edit"; clicked => { root.edit(i); } } }
+                        VerticalLayout { alignment: center; IconButton { icon: "trash"; danger: true; clicked => { root.ask-remove(i); } } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 30px; spacing: 8px;
+            Text { text: InstPage.servers-path; color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Btn { height: 30px; text: "Open folder"; icon: "folder"; clicked => { InstPage.open-servers-folder(); } }
+        }
+    }
+}
+
+component ShotsTab inherits Rectangle {
+    property <length> gap: 12px;
+    property <length> inner: self.width - 32px;
+    property <int> cols: max(1, floor((inner + gap) / (230px + gap)));
+    property <length> tile-w: (inner - (cols - 1) * gap) / cols;
+    property <length> tile-h: tile-w * 9 / 16;
+    VerticalLayout {
+        padding: 16px; padding-bottom: 6px; spacing: 10px;
+        HorizontalLayout {
+            height: 38px; spacing: 10px;
+            Text {
+                text: InstPage.shots.length == 0 ? "" : InstPage.shots.length == 1 ? "1 screenshot" : InstPage.shots.length + " screenshots";
+                color: Theme.dim; vertical-alignment: center; horizontal-stretch: 1;
+            }
+            VerticalLayout { alignment: center; IconButton { icon: "refresh"; clicked => { InstPage.refresh-shots(); } } }
+            Btn { text: "Open folder"; icon: "folder"; clicked => { InstPage.open-shots-folder(); } }
+        }
+        if InstPage.shots-state == "loading": EmptyState { loading: true; title: "Finding screenshots…"; vertical-stretch: 1; }
+        if InstPage.shots-state == "error": EmptyState {
+            vertical-stretch: 1; icon: "alert"; title: "Couldn't read the screenshots"; body: InstPage.shots-error;
+            Btn { text: "Try again"; clicked => { InstPage.refresh-shots(); } }
+        }
+        if InstPage.shots-state == "ready" && InstPage.shots.length == 0: EmptyState {
+            vertical-stretch: 1; icon: "image"; title: "No screenshots yet"; body: "Press F2 in game and your screenshots show up here.";
+        }
+        if InstPage.shots-state == "ready" && InstPage.shots.length > 0: Scroll {
+            vertical-stretch: 1;
+            content-height: ceil(InstPage.shots.length / root.cols) * (root.tile-h + root.gap + 22px);
+            for s[i] in InstPage.shots: Rectangle {
+                property <bool> on: false;
+    property <float> shown: self.on ? 1 : 0;
+                animate shown { duration: Theme.slow; delay: Theme.reduce-motion ? 0ms : min(i, 12) * 30ms; easing: ease-out-back; }
+                // Slint skips animations for values set in init, so kick it a few frames later (after the first frame is drawn).
+    Timer { interval: 16ms; running: true; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; parent.on = true; } } }
+                opacity: min(1, self.shown * 1.4);
+                transform-scale: (0.9 + 0.1 * self.shown) * 100%;
+                x: mod(i, root.cols) * (root.tile-w + root.gap);
+                y: floor(i / root.cols) * (root.tile-h + root.gap + 22px);
+                width: root.tile-w; height: root.tile-h + 20px;
+                Rectangle {
+                    y: sta.has-hover ? -2px : 0px; height: root.tile-h; border-radius: 14px; clip: true; background: #ffffff.with-alpha(0.06);
+                    animate y { duration: Theme.quick; }
+                    if s.ready: Image { width: 100%; height: 100%; source: s.thumb; image-fit: cover; }
+                    if !s.ready: Spinner { x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; }
+                    sta := TouchArea { clicked => { InstPage.open-shot(i); } mouse-cursor: pointer; }
+                    Rectangle {
+                        x: parent.width - self.width - 8px; y: 8px; width: 72px; height: 32px;
+                        opacity: sta.has-hover || bta.has-hover ? 1 : 0;
+                        animate opacity { duration: Theme.quick; }
+                        bta := TouchArea { }
+                        Glass {
+                            HorizontalLayout {
+                                padding: 1px; spacing: 0px;
+                                IconButton { icon: "folder"; clicked => { InstPage.reveal-shot(s.name); } }
+                                IconButton { icon: "trash"; danger: true; clicked => { InstPage.delete-shot(s.name); } }
+                            }
+                        }
+                    }
+                }
+                Text { y: root.tile-h + 4px; width: parent.width; text: s.sub; color: Theme.faint; font-size: 11.5px; overflow: elide; }
+            }
+        }
+    }
+}
+
+component LogsTab inherits Rectangle {
+    property <bool> follow: true;
+    VerticalLayout {
+        padding: 16px; padding-bottom: 12px; spacing: 10px;
+        HorizontalLayout {
+            height: 38px; spacing: 10px;
+            if InstPage.running: VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.text; } }
+            Text { text: InstPage.log-note; color: Theme.dim; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            if !root.follow && InstPage.log-count > 0: Btn { text: "Jump to end"; icon: "down"; clicked => { root.follow = true; lv.content-y = min(0px, lv.visible-height - lv.content-height); } }
+            Btn { text: "Last log"; icon: "refresh"; busy: InstPage.log-loading; clicked => { InstPage.load-log(); } }
+            Btn { text: "Copy"; icon: "copy"; enabled: InstPage.log-count > 0; clicked => { InstPage.copy-log(); } }
+            Btn { text: "Clear"; icon: "x"; enabled: InstPage.log-count > 0; clicked => { InstPage.clear-log(); } }
+            VerticalLayout { alignment: center; IconButton { icon: "folder"; clicked => { InstPage.open-logs(); } } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: #000000.with-alpha(0.3);
+            clip: true;
+            lv := ListView {
+                x: 12px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+                for line in InstPage.log: Rectangle {
+                    height: 18px;
+                    Text {
+                        x: 0; width: parent.width - 12px; horizontal-alignment: left;
+                        text: line.text; font-family: "Cascadia Mono"; font-size: 12px; vertical-alignment: center; overflow: elide;
+                        color: line.tone == 2 ? Theme.danger : line.tone == 1 ? #f5d28a : line.tone == 3 ? Theme.faint : Theme.dim;
+                    }
+                }
+                changed content-y => { root.follow = self.content-y <= self.visible-height - self.content-height + 24px; }
+            }
+            if InstPage.log-count == 0: EmptyState {
+                width: 100%; height: 100%; icon: "terminal"; loading: InstPage.log-loading;
+                title: InstPage.log-loading ? "Reading the last log…" : "Nothing here yet";
+                body: InstPage.log-loading ? "" : "Play and everything the game prints shows up here live.";
+            }
+        }
+    }
+    // New lines keep the view at the end unless you scrolled up to read.
+    property <int> count: InstPage.log-count;
+    changed count => { if (root.follow) { lv.content-y = min(0px, lv.visible-height - lv.content-height); } }
+}
+
+component SettingsTab inherits Rectangle {
+    callback pick-loader();
+    Scroll {
+        VerticalLayout {
+            alignment: start; padding: 16px; spacing: 18px;
+            Group {
+                title: "Memory";
+                SettingRow {
+                    first: true; title: "Maximum memory";
+                    description: "Most modpacks run well with 4 to 8 GB.";
+                    VerticalLayout { alignment: center; Slider { width: 240px; minimum: 512; maximum: InstPage.total-mb; value <=> InstPage.mem-max; moved => { InstPage.mem-moved(true); } released => { InstPage.settings-changed(); } } }
+                    Text { width: 64px; text: (round(InstPage.mem-max / 102.4) / 10) + " GB"; color: Theme.text; font-weight: 650; vertical-alignment: center; horizontal-alignment: right; }
+                }
+                SettingRow {
+                    title: "Minimum memory"; description: "";
+                    VerticalLayout { alignment: center; Slider { width: 240px; minimum: 512; maximum: InstPage.total-mb; value <=> InstPage.mem-min; moved => { InstPage.mem-moved(false); } released => { InstPage.settings-changed(); } } }
+                    Text { width: 64px; text: (round(InstPage.mem-min / 102.4) / 10) + " GB"; color: Theme.text; font-weight: 650; vertical-alignment: center; horizontal-alignment: right; }
+                }
+            }
+            Group {
+                title: "Java";
+                SettingRow {
+                    first: true; title: "Java"; description: "Leave empty for automatic.";
+                    VerticalLayout { alignment: center; TextField { width: 300px; placeholder: "Automatic"; text <=> InstPage.java-path; edited => { InstPage.settings-changed(); } } }
+                    VerticalLayout { alignment: center; Btn { text: "Browse"; icon: "folder"; clicked => { InstPage.browse-java(); } } }
+                }
+                VerticalLayout {
+                    padding: 16px; padding-top: 6px; spacing: 8px;
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Java arguments"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                    Text { text: "One per line, like -XX:+UseG1GC."; color: Theme.dim; font-size: 12px; }
+                    TextArea { text <=> InstPage.jvm-args; placeholder: "-XX:+UseG1GC"; edited => { InstPage.settings-changed(); } }
+                }
+            }
+            Group {
+                title: "Loader";
+                if InstPage.loader-name == "": SettingRow { first: true; title: "Vanilla"; description: "This instance plays Minecraft without a mod loader. Make a new instance to play with Fabric, Quilt, Forge or NeoForge."; }
+                if InstPage.loader-name != "": SettingRow {
+                    first: true; title: InstPage.loader-name + " version";
+                    description: InstPage.loader-state == "error" ? "Couldn't load the list: " + InstPage.loader-error : "Installed: " + InstPage.loader-installed + ". Changing it reinstalls the loader; your mods stay where they are.";
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: InstPage.loader-state == "loading" ? "Loading…" : InstPage.loader-pick >= 0 && InstPage.loader-pick < InstPage.loader-versions.length ? InstPage.loader-versions[InstPage.loader-pick].label : "Choose";
+                            icon: "chev"; enabled: InstPage.loader-state == "ready" && !InstPage.loader-installing;
+                            clicked => { root.pick-loader(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: InstPage.loader-pick >= 0 && InstPage.loader-pick < InstPage.loader-versions.length && InstPage.loader-versions[InstPage.loader-pick].version == InstPage.loader-installed ? "Reinstall" : "Install";
+                            icon: "download"; primary: true; busy: InstPage.loader-installing; enabled: InstPage.loader-state == "ready" && InstPage.loader-pick >= 0;
+                            clicked => { InstPage.install-loader(); }
+                        }
+                    }
+                }
+            }
+            Group {
+                title: "Window";
+                SettingRow {
+                    first: true; title: "Fullscreen"; description: "";
+                    VerticalLayout { alignment: center; Switch { on: InstPage.fullscreen; flip(v) => { InstPage.fullscreen = v; InstPage.settings-changed(); } } }
+                }
+                SettingRow {
+                    title: "Window size"; description: "";
+                    VerticalLayout { alignment: center; TextField { width: 84px; text <=> InstPage.width-text; edited => { InstPage.settings-changed(); } } }
+                    Text { text: "×"; color: Theme.dim; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; TextField { width: 84px; text <=> InstPage.height-text; edited => { InstPage.settings-changed(); } } }
+                }
+                SettingRow {
+                    title: "Use your shared game settings";
+                    description: "When game settings sync is on in Settings, this instance starts with your shared settings and saves its changes back.";
+                    VerticalLayout { alignment: center; Switch { on: InstPage.sync-options; flip(v) => { InstPage.sync-options = v; InstPage.settings-changed(); } } }
+                }
+            }
+            Group {
+                title: "When the game starts";
+                VerticalLayout {
+                    padding: 16px; spacing: 10px;
+                    Segmented {
+                        options: ["Title screen", "Join a server", "Open a world", "Continue last world"];
+                        current <=> InstPage.quick-play;
+                        changed => { InstPage.settings-changed(); }
+                    }
+                    if InstPage.quick-play == 1 || InstPage.quick-play == 2: TextField {
+                        placeholder: InstPage.quick-play == 1 ? "play.example.com" : "World folder name";
+                        text <=> InstPage.quick-value; edited => { InstPage.settings-changed(); }
+                    }
+                    Text { text: "Needs Minecraft 1.20 or newer. Older versions open the title screen."; color: Theme.faint; font-size: 12px; }
+                }
+            }
+            Group {
+                title: "Advanced";
+                VerticalLayout {
+                    padding: 16px; spacing: 8px;
+                    Text { text: "Game arguments"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                    TextArea { height: 64px; text <=> InstPage.game-args; placeholder: "One per line"; edited => { InstPage.settings-changed(); } }
+                    Rectangle { height: 6px; }
+                    Text { text: "Environment variables"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                    Text { text: "One per line, like NAME=value."; color: Theme.dim; font-size: 12px; }
+                    TextArea { height: 64px; text <=> InstPage.env-vars; placeholder: "NAME=value"; edited => { InstPage.settings-changed(); } }
+                    Rectangle { height: 6px; }
+                    Text { text: "Game folder"; color: Theme.text; font-size: 13.5px; font-weight: 600; }
+                    Text { text: "Leave empty to use the instance's own folder."; color: Theme.dim; font-size: 12px; }
+                    TextField { placeholder: "The instance folder"; text <=> InstPage.game-dir; edited => { InstPage.settings-changed(); } }
+                }
+            }
+            Group {
+                title: "Notes";
+                VerticalLayout {
+                    padding: 16px; spacing: 8px;
+                    TextArea { mono: false; text <=> InstPage.notes; placeholder: "Anything worth remembering about this instance"; edited => { InstPage.settings-changed(); } }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: "Group"; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                        TextField { placeholder: "None"; text <=> InstPage.group; edited => { InstPage.settings-changed(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- the page ----------------
+
+export component InstancePage inherits Rectangle {
+    in-out property <string> menu: ""; // more | planet
+    in-out property <bool> renaming: false;
+    in-out property <string> rename-text;
+    // a question before something destructive
+    in-out property <string> ask-kind: "";
+    in-out property <string> ask-arg: "";
+    in-out property <string> ask-title;
+    in-out property <string> ask-body;
+    in-out property <string> ask-label;
+    in-out property <bool> delete-files: true;
+    // the server editor: -2 closed, -1 adding, else the row
+    in-out property <int> editing: -2;
+    in-out property <string> ed-name;
+    in-out property <string> ed-address;
+    in-out property <bool> ed-hidden;
+    in-out property <bool> ed-textures;
+    in-out property <string> ed-problem;
+    in-out property <bool> loader-sheet: false;
+
+    function ask(kind: string, arg: string, title: string, body: string, label: string) {
+        self.ask-kind = kind; self.ask-arg = arg; self.ask-title = title; self.ask-body = body; self.ask-label = label;
+        self.menu = "";
+    }
+    function confirmed() {
+        if (self.ask-kind == "instance") { InstPage.delete(self.delete-files); }
+        else if (self.ask-kind == "content") { InstPage.delete-content(self.ask-arg); }
+        else if (self.ask-kind == "backup") { InstPage.delete-backup(self.ask-arg); }
+        else if (self.ask-kind == "restore") { InstPage.restore-backup(self.ask-arg); }
+        else if (self.ask-kind == "shot") { InstPage.delete-shot(self.ask-arg); }
+        else if (self.ask-kind == "server") { InstPage.server-remove(self.ask-arg.to-float()); }
+        self.ask-kind = "";
+    }
+    function edit-server(i: int) {
+        self.editing = i;
+        self.ed-problem = "";
+        if (i >= 0 && i < InstPage.servers.length) {
+            self.ed-name = InstPage.servers[i].name;
+            self.ed-address = InstPage.servers[i].address;
+            self.ed-hidden = InstPage.servers[i].hidden;
+            self.ed-textures = InstPage.servers[i].textures;
+        } else {
+            self.ed-name = ""; self.ed-address = ""; self.ed-hidden = false; self.ed-textures = false;
+        }
+    }
+    function apply-server() {
+        self.ed-problem = InstPage.server-apply(self.editing, self.ed-name, self.ed-address, self.ed-hidden, self.ed-textures);
+        if (self.ed-problem == "") { self.editing = -2; }
+    }
+
+    TouchArea { clicked => { root.menu = ""; } }
+
+    if InstPage.state == "loading": EmptyState { loading: true; title: "Opening this instance…"; }
+    if InstPage.state == "error": VerticalLayout {
+        padding: 40px; padding-top: 12px;
+        HorizontalLayout { alignment: start; RoundButton { icon: "left"; clicked => { InstPage.back(); } } }
+        EmptyState {
+            vertical-stretch: 1; icon: "alert"; title: "Couldn't open this instance"; body: InstPage.error;
+            Btn { text: "Try again"; clicked => { InstPage.retry(); } }
+            Btn { text: "Back"; clicked => { InstPage.back(); } }
+        }
+    }
+
+    if InstPage.state == "ready": VerticalLayout {
+        padding-left: 40px; padding-right: 40px; padding-top: 10px; padding-bottom: 24px; spacing: 14px;
+
+        // ---- header ----
+        HorizontalLayout {
+            height: 100px; spacing: 16px;
+            VerticalLayout { alignment: center; RoundButton { icon: "left"; clicked => { InstPage.back(); } } }
+            Rectangle {
+                width: 100px;
+                Image { width: 100px; height: 100px; source: InstPage.planet; image-fit: contain; }
+                Rectangle {
+                    x: 70px; y: 70px; width: 28px; height: 28px;
+                    opacity: pta.has-hover || root.menu == "planet" ? 1 : 0;
+                    animate opacity { duration: Theme.quick; }
+                    Glass { Icon { name: "edit"; width: 13px; height: 13px; x: 7.5px; y: 7.5px; } }
+                }
+                pta := TouchArea { clicked => { root.menu = root.menu == "planet" ? "" : "planet"; } mouse-cursor: pointer; }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 4px; horizontal-stretch: 1;
+                if !root.renaming: HorizontalLayout {
+                    spacing: 10px; alignment: start;
+                    Text { text: InstPage.name; color: Theme.text; font-family: Theme.display; font-size: 30px; font-weight: 700; overflow: elide; }
+                    VerticalLayout { alignment: center; IconButton { icon: "edit"; clicked => { root.rename-text = InstPage.name; root.renaming = true; } } }
+                    if InstPage.running: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 24px; width: pl.preferred-width + 20px; border-radius: 12px; background: #ffffff.with-alpha(0.14);
+                            pl := Text { x: 10px; height: 100%; text: "Playing"; color: Theme.text; font-size: 12px; font-weight: 650; vertical-alignment: center; }
+                        }
+                    }
+                }
+                if root.renaming: HorizontalLayout {
+                    spacing: 8px; height: 42px;
+                    TextField {
+                        max-width: 420px; horizontal-stretch: 1;
+                        text <=> root.rename-text;
+                        init => { self.focus-input(); }
+                        accepted(t) => { root.renaming = false; InstPage.rename(t); }
+                    }
+                    VerticalLayout { alignment: center; RoundButton { icon: "check"; clicked => { root.renaming = false; InstPage.rename(root.rename-text); } } }
+                    VerticalLayout { alignment: center; RoundButton { icon: "x"; clicked => { root.renaming = false; } } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text { text: InstPage.version-line; color: Theme.text; font-size: 14px; font-weight: 600; }
+                Text { text: InstPage.meta-line; color: Theme.dim; font-size: 13px; }
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    // Play / Stop, like the lobby's
+                    Rectangle {
+                        height: 48px; width: play-row.preferred-width;
+                        border-radius: 24px;
+                        background: InstPage.running ? (pbta.has-hover ? #ffffff.with-alpha(0.26) : #ffffff.with-alpha(0.18)) : pbta.has-hover ? #ffffff : #eef0f3;
+                        animate background { duration: Theme.quick; }
+                        opacity: InstPage.launching ? 0.8 : 1;
+                        play-row := HorizontalLayout {
+                            padding-left: 22px; padding-right: 26px; spacing: 9px; alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                if InstPage.launching: Spinner { tint: Theme.ink; }
+                                if !InstPage.launching: Icon { name: InstPage.running ? "stop" : "play"; width: 16px; height: 16px; stroke-width: 0; fill: InstPage.running ? Theme.text : Theme.ink; }
+                            }
+                            Text {
+                                text: InstPage.running ? "Stop" : InstPage.launching ? "Starting" : "Play";
+                                color: InstPage.running ? Theme.text : Theme.ink; font-family: Theme.display; font-size: 16px; font-weight: 750; vertical-alignment: center;
+                            }
+                        }
+                        pbta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { if (InstPage.running) { InstPage.stop(); } else if (!InstPage.launching) { InstPage.play(); } }
+                        }
+                    }
+                    VerticalLayout { alignment: center; RoundButton { icon: "folder"; clicked => { InstPage.open-folder(); } } }
+                    VerticalLayout { alignment: center; MoreButton { clicked => { root.menu = root.menu == "more" ? "" : "more"; } } }
+                }
+            }
+        }
+
+        // ---- tabs ----
+        HorizontalLayout {
+            height: 36px; spacing: 12px;
+            TabStrip {
+                options: ["Content", "Worlds", "Servers", "Screenshots", "Logs", "Settings"];
+                current <=> InstPage.tab;
+                changed(i) => { root.menu = ""; InstPage.tab-changed(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if InstPage.tab == 5: Text {
+                text: InstPage.save-status; vertical-alignment: center;
+                color: InstPage.save-problem ? Theme.danger : Theme.dim; font-weight: 600;
+            }
+        }
+
+        // ---- the tab's content ----
+        Solid {
+            vertical-stretch: 1;
+            clip: true;
+            if InstPage.tab == 0: ContentTab {
+                ask-delete(path, title) => { root.ask("content", path, "Delete " + title + "?", "The file is removed from this instance for good.", "Delete"); }
+            }
+            if InstPage.tab == 1: WorldsTab {
+                ask-restore(file, world) => { root.ask("restore", file, "Restore " + world + "?", "The world is replaced with what this backup holds. What's in it now is backed up first, so you can undo this.", "Restore"); }
+                ask-delete(file) => { root.ask("backup", file, "Delete this backup?", file + " is deleted for good.", "Delete"); }
+            }
+            if InstPage.tab == 2: ServersTab {
+                edit(i) => { root.edit-server(i); }
+                ask-remove(i) => { root.ask("server", i, "Remove " + InstPage.servers[i].name + "?", "It leaves the list when you save.", "Remove"); }
+            }
+            if InstPage.tab == 3: ShotsTab { }
+            if InstPage.tab == 4: LogsTab { }
+            if InstPage.tab == 5: SettingsTab { pick-loader => { root.loader-sheet = true; } }
+        }
+    }
+
+    // ---- menus ----
+    if root.menu == "more": Glass {
+        x: root.width - 40px - self.width; y: 104px;
+        width: 250px; height: mm.preferred-height; border-radius: 22px;
+        TouchArea { }
+        mm := VerticalLayout {
+            padding: 6px; spacing: 1px;
+            MenuItem { text: "Rename"; icon: "edit"; clicked => { root.menu = ""; root.rename-text = InstPage.name; root.renaming = true; } }
+            MenuItem { text: "Change planet"; icon: "globe"; clicked => { root.menu = "planet"; } }
+            MenuItem { text: "Duplicate"; icon: "copy"; enabled: !InstPage.working; clicked => { root.menu = ""; InstPage.duplicate(); } }
+            MenuItem { text: "Export as modpack"; icon: "upload"; enabled: !InstPage.working; clicked => { root.menu = ""; InstPage.export(); } }
+            MenuItem { text: "Scan mods and packs"; icon: "search"; clicked => { root.menu = ""; InstPage.scan(); } }
+            Rectangle { height: 1px; background: #ffffff.with-alpha(0.12); }
+            MenuItem {
+                text: "Delete instance"; icon: "trash"; danger: true; enabled: !InstPage.working;
+                clicked => { root.delete-files = true; root.ask("instance", "", "Delete " + InstPage.name + "?", "This removes the instance from Orbit.", "Delete"); }
+            }
+        }
+    }
+    if root.menu == "planet": Glass {
+        x: 90px; y: 112px;
+        width: pp.preferred-width; height: pp.preferred-height; border-radius: 24px;
+        TouchArea { }
+        pp := VerticalLayout {
+            padding: 10px; spacing: 6px;
+            Text { text: "Pick a planet"; color: Theme.dim; font-size: 12px; font-weight: 650; }
+            HorizontalLayout {
+                spacing: 4px;
+                for p in InstPage.planets: Rectangle {
+                    width: 84px; height: 92px; border-radius: 16px;
+                    background: p.kind == InstPage.planet-kind ? #ffffff.with-alpha(0.16) : kta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+                    animate background { duration: Theme.quick; }
+                    Image { x: 14px; y: 6px; width: 56px; height: 56px; source: p.art; image-fit: contain; }
+                    Text { y: 66px; width: 100%; text: p.label; color: p.kind == InstPage.planet-kind ? Theme.text : Theme.dim; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; }
+                    kta := TouchArea { clicked => { root.menu = ""; InstPage.pick-planet(p.kind); } mouse-cursor: pointer; }
+                }
+            }
+        }
+    }
+
+    // ---- a closer look at a screenshot ----
+    if InstPage.viewer >= 0 && InstPage.viewer < InstPage.shots.length: Rectangle {
+        background: #000000.with-alpha(0.86);
+        TouchArea { clicked => { InstPage.viewer = -1; } }
+        Image {
+            x: 70px; y: 66px; width: parent.width - 140px; height: parent.height - 96px;
+            source: InstPage.viewer-image; image-fit: contain;
+        }
+        if InstPage.viewer-loading: Spinner { x: (parent.width - 22px) / 2; y: (parent.height - 22px) / 2; width: 22px; height: 22px; }
+        HorizontalLayout {
+            x: 40px; y: 14px; width: parent.width - 80px; height: 38px; spacing: 8px;
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1;
+                Text { text: InstPage.shots[InstPage.viewer].name; color: Theme.text; font-weight: 650; overflow: elide; }
+                Text { text: InstPage.shots[InstPage.viewer].sub; color: Theme.dim; font-size: 12px; }
+            }
+            VerticalLayout { alignment: center; RoundButton { icon: "folder"; clicked => { InstPage.reveal-shot(InstPage.shots[InstPage.viewer].name); } } }
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: "trash";
+                    clicked => { root.ask("shot", InstPage.shots[InstPage.viewer].name, "Delete this screenshot?", InstPage.shots[InstPage.viewer].name + " is deleted for good.", "Delete"); }
+                }
+            }
+            VerticalLayout { alignment: center; RoundButton { icon: "x"; clicked => { InstPage.viewer = -1; } } }
+        }
+        if InstPage.viewer > 0: RoundButton { x: 24px; y: (parent.height - self.height) / 2; icon: "left"; clicked => { InstPage.open-shot(InstPage.viewer - 1); } }
+        if InstPage.viewer < InstPage.shots.length - 1: RoundButton { x: parent.width - 58px; y: (parent.height - self.height) / 2; icon: "right"; clicked => { InstPage.open-shot(InstPage.viewer + 1); } }
+    }
+
+    // ---- sheets ----
+    if root.ask-kind != "": Sheet {
+        title: root.ask-title; sheet-width: 460px; sheet-height: root.ask-kind == "instance" ? 300px : 232px;
+        close => { root.ask-kind = ""; }
+        Text { text: root.ask-body; color: Theme.dim; wrap: word-wrap; }
+        if root.ask-kind == "instance": HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 2px;
+                Text { text: "Also delete its files"; color: Theme.text; font-weight: 650; }
+                Text { text: "Worlds, mods, screenshots and settings in its folder are gone for good."; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+            }
+            VerticalLayout { alignment: center; Switch { on: root.delete-files; flip(v) => { root.delete-files = v; } } }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Btn { text: "Cancel"; clicked => { root.ask-kind = ""; } }
+            Btn {
+                text: root.ask-label; icon: root.ask-kind == "restore" ? "refresh" : "trash";
+                danger: root.ask-kind != "restore"; primary: root.ask-kind == "restore";
+                clicked => { root.confirmed(); }
+            }
+        }
+    }
+    if root.editing > -2: Sheet {
+        title: root.editing == -1 ? "Add server" : "Edit server"; sheet-width: 480px; sheet-height: 420px;
+        close => { root.editing = -2; }
+        Text { text: "Address"; color: Theme.text; font-weight: 600; }
+        TextField { placeholder: "play.example.com"; text <=> root.ed-address; accepted => { root.apply-server(); } }
+        Text { text: "Name"; color: Theme.text; font-weight: 600; }
+        TextField { placeholder: "Shown in the game's list. The address if empty."; text <=> root.ed-name; accepted => { root.apply-server(); } }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: "Hidden in game"; color: Theme.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            Switch { on: root.ed-hidden; flip(v) => { root.ed-hidden = v; } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: "Allow server resource packs"; color: Theme.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            Switch { on: root.ed-textures; flip(v) => { root.ed-textures = v; } }
+        }
+        Text { text: root.ed-problem; color: Theme.danger; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Btn { text: "Cancel"; clicked => { root.editing = -2; } }
+            Btn { text: root.editing == -1 ? "Add server" : "Done"; primary: true; clicked => { root.apply-server(); } }
+        }
+    }
+    if root.loader-sheet: Sheet {
+        title: InstPage.loader-name + " versions"; sheet-width: 420px; sheet-height: 520px;
+        close => { root.loader-sheet = false; }
+        Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start; spacing: 2px;
+                for v[i] in InstPage.loader-versions: Rectangle {
+                    height: 40px; border-radius: 14px;
+                    background: i == InstPage.loader-pick ? #ffffff.with-alpha(0.16) : lvta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 14px;
+                        Text { text: v.label; color: Theme.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                        if i == InstPage.loader-pick: VerticalLayout { alignment: center; Icon { name: "check"; } }
+                    }
+                    lvta := TouchArea { clicked => { InstPage.loader-pick = i; root.loader-sheet = false; } mouse-cursor: pointer; }
+                }
+            }
+        }
+    }
+    if InstPage.scan-open: Sheet {
+        title: "Mod and pack scan"; sheet-width: 640px; sheet-height: 560px;
+        close => { InstPage.scan-open = false; }
+        if InstPage.scan-busy: EmptyState { vertical-stretch: 1; loading: true; title: "Scanning…"; body: "Opening every mod and pack and checking each against Modrinth."; }
+        if !InstPage.scan-busy: VerticalLayout {
+            vertical-stretch: 1; spacing: 10px;
+            Text { text: InstPage.scan-title; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+            Text { text: InstPage.scan-body; color: Theme.dim; wrap: word-wrap; }
+            Scroll {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start; spacing: 6px;
+                    for s in InstPage.scan-rows: Rectangle {
+                        height: sr.preferred-height; border-radius: 14px; background: #000000.with-alpha(0.2);
+                        sr := VerticalLayout {
+                            padding: 10px; padding-left: 12px; spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: s.file; color: Theme.text; font-weight: 650; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: s.verdict; color: s.tone == 2 ? Theme.danger : s.tone == 1 ? #f5d28a : Theme.dim; font-size: 12px; font-weight: 650; }
+                            }
+                            Text { text: s.detail; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

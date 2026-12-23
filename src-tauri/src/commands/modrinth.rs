@@ -17,7 +17,7 @@ use crate::core::path_security::{destination_is_within, is_safe_archive_path, is
 use crate::core::{cfpack, modpack};
 use crate::core::{java, minecraft::loader};
 use crate::error::{LauncherError, Result};
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 async fn client(state: &AppState) -> ModrinthClient {
     ModrinthClient::new(state.http.clone(), state.modrinth_base().await)
@@ -45,6 +45,17 @@ pub async fn modrinth_search(
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<SearchResponse> {
+    modrinth_search_with(&state, filters, source, limit, offset).await
+}
+
+/// [`modrinth_search`] for any host.
+pub async fn modrinth_search_with(
+    state: &AppState,
+    filters: SearchFilters,
+    source: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<SearchResponse> {
     if source.as_deref() == Some("curseforge") {
         return cf_client(&state)
             .search(&filters, limit.unwrap_or(20), offset.unwrap_or(0))
@@ -58,6 +69,11 @@ pub async fn modrinth_search(
 
 #[tauri::command]
 pub async fn modrinth_project(state: State<'_, AppState>, id: String) -> Result<Project> {
+    modrinth_project_with(&state, id).await
+}
+
+/// [`modrinth_project`] for any host.
+pub async fn modrinth_project_with(state: &AppState, id: String) -> Result<Project> {
     if use_curseforge(None, &id) {
         return cf_client(&state).project(&id).await;
     }
@@ -98,6 +114,16 @@ pub async fn modrinth_versions(
     game_version: Option<String>,
     loader: Option<String>,
 ) -> Result<Vec<Version>> {
+    modrinth_versions_with(&state, project_id, game_version, loader).await
+}
+
+/// [`modrinth_versions`] for any host.
+pub async fn modrinth_versions_with(
+    state: &AppState,
+    project_id: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Vec<Version>> {
     let game_versions = game_version.filter(|v| !v.is_empty()).into_iter().collect::<Vec<_>>();
     let loaders = loader.filter(|v| !v.is_empty()).into_iter().collect::<Vec<_>>();
     if use_curseforge(None, &project_id) {
@@ -114,7 +140,12 @@ pub async fn modrinth_versions(
 /// Loader + version tags for the Discover filters.
 #[tauri::command]
 pub async fn modrinth_tags(state: State<'_, AppState>, kind: String) -> Result<Vec<Tag>> {
-    client(&state).await.tags(&kind).await
+    modrinth_tags_with(&state, kind).await
+}
+
+/// [`modrinth_tags`] for any host.
+pub async fn modrinth_tags_with(state: &AppState, kind: String) -> Result<Vec<Tag>> {
+    client(state).await.tags(&kind).await
 }
 
 // ---------------------------------------------------------------------------
@@ -207,7 +238,7 @@ async fn resolve_version_cf(
 /// record them against the instance.
 async fn install_resolved(
     state: &AppState,
-    app: &AppHandle,
+    host: &Host,
     instance_id: &str,
     resolved: Vec<ResolvedFile>,
     replace_project: bool,
@@ -220,7 +251,7 @@ async fn install_resolved(
     };
 
     let concurrency = state.settings.read().await.concurrent_downloads;
-    let sink: ProgressSink = state.sink(app);
+    let sink: ProgressSink = state.sink(host);
 
     let mut specs = vec![];
     let mut records: Vec<InstalledProject> = vec![];
@@ -360,6 +391,18 @@ pub async fn modrinth_install(
     project_id: String,
     version_id: Option<String>,
 ) -> Result<Vec<InstalledProject>> {
+    let host = Host::from(&app);
+    modrinth_install_with(&host, &state, instance_id, project_id, version_id).await
+}
+
+/// [`modrinth_install`] for any host (Orbit Client and the FPS boost install through it too).
+pub async fn modrinth_install_with(
+    host: &Host,
+    state: &AppState,
+    instance_id: String,
+    project_id: String,
+    version_id: Option<String>,
+) -> Result<Vec<InstalledProject>> {
     let instance = state.instances.read().await.get(&instance_id)?.clone();
 
     // CurseForge projects (detected by their `cf:` id) take the CF path.
@@ -401,7 +444,7 @@ pub async fn modrinth_install(
             }
         }
 
-        return install_resolved(&state, &app, &instance_id, resolved, true).await;
+        return install_resolved(state, host, &instance_id, resolved, true).await;
     }
 
     let client = client(&state).await;
@@ -442,7 +485,7 @@ pub async fn modrinth_install(
         }
     }
 
-    install_resolved(&state, &app, &instance_id, resolved, true).await
+    install_resolved(state, host, &instance_id, resolved, true).await
 }
 
 /// A Modrinth file must be served from `https://cdn.modrinth.com/` and come with a SHA-512.
@@ -461,8 +504,8 @@ fn check_modrinth_file(file: &crate::api::modrinth::ResolvedFile) -> Result<()> 
 /// Install a Modrinth mod into an instance, taking only the dependencies in `allow`. A required dependency
 /// outside the list stops the install instead of leaving the mod without it.
 pub async fn modrinth_install_limited(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    host: &Host,
+    state: &AppState,
     instance_id: String,
     project_id: String,
     version_id: Option<String>,
@@ -488,7 +531,7 @@ pub async fn modrinth_install_limited(
         }
         resolved.push(dependency);
     }
-    install_resolved(&state, &app, &instance_id, resolved, true).await
+    install_resolved(state, host, &instance_id, resolved, true).await
 }
 
 /// Cache location for a downloaded pack, named after its version id. The
@@ -507,6 +550,18 @@ fn pack_cache_path(cache_dir: &Path, version_id: &str, extension: &str) -> PathB
 pub async fn modrinth_install_modpack(
     app: AppHandle,
     state: State<'_, AppState>,
+    project_id: String,
+    version_id: Option<String>,
+    name: Option<String>,
+) -> Result<Instance> {
+    let host = Host::from(&app);
+    modrinth_install_modpack_with(&host, &state, project_id, version_id, name).await
+}
+
+/// [`modrinth_install_modpack`] for any host (the native app installs packs through it).
+pub async fn modrinth_install_modpack_with(
+    host: &Host,
+    state: &AppState,
     project_id: String,
     version_id: Option<String>,
     name: Option<String>,
@@ -546,11 +601,11 @@ pub async fn modrinth_install_modpack(
             vec![spec],
             1,
             "modpack",
-            state.sink(&app),
+            state.sink(&host),
         )
         .await?;
 
-        return install_cf_pack(app, state, pack_path, Some((&project, &version)), name).await;
+        return install_cf_pack_with(host, state, pack_path, Some((&project, &version)), name).await;
     }
 
     let client = client(&state).await;
@@ -586,7 +641,7 @@ pub async fn modrinth_install_modpack(
         vec![spec],
         1,
         "modpack",
-        state.sink(&app),
+        state.sink(&host),
     )
     .await?;
 
@@ -613,7 +668,7 @@ pub async fn modrinth_install_modpack(
         if let Some(loader_version) = loader_version.as_deref() {
             if loader != LoaderKind::Vanilla {
                 let java_path = match loader {
-                    LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&app)).await?.as_path(),
+                    LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&host)).await?.as_path(),
                     _ => PathBuf::from("java"),
                 };
                 loader::install_loader(
@@ -624,7 +679,7 @@ pub async fn modrinth_install_modpack(
                     &game_version,
                     loader_version,
                     &java_path,
-                    state.sink(&app),
+                    state.sink(&host),
                 )
                 .await?;
             }
@@ -637,7 +692,7 @@ pub async fn modrinth_install_modpack(
             &pack_path,
             &dir,
             concurrency,
-            state.sink(&app),
+            state.sink(&host),
         )
         .await
     }
@@ -707,6 +762,17 @@ pub(crate) async fn install_cf_pack(
     meta: Option<(&Project, &Version)>,
     name: Option<String>,
 ) -> Result<Instance> {
+    install_cf_pack_with(&Host::from(&app), &state, pack_path, meta, name).await
+}
+
+/// [`install_cf_pack`] for any host.
+pub(crate) async fn install_cf_pack_with(
+    host: &Host,
+    state: &AppState,
+    pack_path: PathBuf,
+    meta: Option<(&Project, &Version)>,
+    name: Option<String>,
+) -> Result<Instance> {
     let manifest = cfpack::read_manifest(&pack_path)?;
     let (loader, loader_version) = manifest.loader_info();
     let game_version = manifest.minecraft.version.clone();
@@ -729,7 +795,7 @@ pub(crate) async fn install_cf_pack(
         if let Some(version) = loader_version.as_deref() {
             if loader != LoaderKind::Vanilla {
                 let java_path = match loader {
-                    LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&app)).await?.as_path(),
+                    LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&host)).await?.as_path(),
                     _ => PathBuf::from("java"),
                 };
                 loader::install_loader(
@@ -740,7 +806,7 @@ pub(crate) async fn install_cf_pack(
                     &game_version,
                     version,
                     &java_path,
-                    state.sink(&app),
+                    state.sink(&host),
                 )
                 .await?;
             }
@@ -753,7 +819,7 @@ pub(crate) async fn install_cf_pack(
             &pack_path,
             &dir,
             concurrency,
-            state.sink(&app),
+            state.sink(&host),
         )
         .await
     }
@@ -910,9 +976,19 @@ pub async fn modrinth_apply_update(
     version_id: String,
 ) -> Result<()> {
     let _ = &project_id;
-    let file = update_file(&state, &version_id).await?;
-    install_resolved(&state, &app, &instance_id, vec![file], true).await?;
+    modrinth_apply_update_with(&Host::from(&app), &state, instance_id, version_id).await
+}
+
+/// [`modrinth_apply_update`] for any host.
+pub async fn modrinth_apply_update_with(host: &Host, state: &AppState, instance_id: String, version_id: String) -> Result<()> {
+    let file = update_file(state, &version_id).await?;
+    install_resolved(state, host, &instance_id, vec![file], true).await?;
     Ok(())
+}
+
+/// [`modrinth_check_updates`] for any host.
+pub async fn modrinth_check_updates_with(state: &AppState, instance_id: String) -> Result<Vec<UpdateInfo>> {
+    check_updates(state, &instance_id).await
 }
 
 /// The file an update installs. Refuses modpacks: their file is a pack
@@ -942,18 +1018,23 @@ pub async fn modrinth_update_all(
     state: State<'_, AppState>,
     instance_id: String,
 ) -> Result<usize> {
-    let updates = check_updates(&state, &instance_id).await?;
+    modrinth_update_all_with(&Host::from(&app), &state, instance_id).await
+}
+
+/// [`modrinth_update_all`] for any host.
+pub async fn modrinth_update_all_with(host: &Host, state: &AppState, instance_id: String) -> Result<usize> {
+    let updates = check_updates(state, &instance_id).await?;
     let count = updates.len();
     for update in updates {
-        let file = update_file(&state, &update.latest_version_id).await?;
-        install_resolved(&state, &app, &instance_id, vec![file], true).await?;
+        let file = update_file(state, &update.latest_version_id).await?;
+        install_resolved(state, host, &instance_id, vec![file], true).await?;
     }
     Ok(count)
 }
 
 /// Trigger the loader profile install if it's missing (used before launching).
 pub async fn ensure_loader_installed(
-    app: &AppHandle,
+    host: &Host,
     state: &AppState,
     instance: &Instance,
 ) -> Result<()> {
@@ -972,7 +1053,7 @@ pub async fn ensure_loader_installed(
 
     let dir = game_dir(&state.paths, instance);
     let java_path = match instance.loader {
-        LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&app)).await?.as_path(),
+        LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(host)).await?.as_path(),
         _ => PathBuf::from("java"),
     };
 
@@ -984,7 +1065,7 @@ pub async fn ensure_loader_installed(
         &instance.game_version,
         &loader_version,
         &java_path,
-        state.sink(app),
+        state.sink(host),
     )
     .await?;
     Ok(())
@@ -997,6 +1078,11 @@ pub async fn modrinth_dependencies(
     instance_id: String,
     version_id: String,
 ) -> Result<Vec<ResolvedFile>> {
+    modrinth_dependencies_with(&state, instance_id, version_id).await
+}
+
+/// [`modrinth_dependencies`] for any host.
+pub async fn modrinth_dependencies_with(state: &AppState, instance_id: String, version_id: String) -> Result<Vec<ResolvedFile>> {
     let instance = state.instances.read().await.get(&instance_id)?.clone();
 
     if version_id.starts_with("cf:") {
@@ -1025,6 +1111,75 @@ pub async fn modrinth_dependencies(
         )
         .await
         .unwrap_or_default())
+}
+
+// ---------------------------------------------------------------------------
+// Local modpack files (for hosts other than Tauri; the Tauri commands
+// `modpack_preview` / `modpack_import` live in instance.rs)
+// ---------------------------------------------------------------------------
+
+/// What a local `.mrpack` or CurseForge pack `.zip` would install.
+pub fn modpack_preview_with(path: &Path) -> Result<modpack::ModpackPreview> {
+    match modpack::read_index(path) {
+        Ok(index) => Ok(index.preview()),
+        Err(_) => Ok(cfpack::read_manifest(path)?.preview()),
+    }
+}
+
+/// Create a new instance from a local `.mrpack` or CurseForge pack `.zip`,
+/// the same way the `modpack_import` command does.
+pub async fn modpack_import_with(host: &Host, state: &AppState, path: PathBuf, name: Option<String>) -> Result<Instance> {
+    // Not an .mrpack? Try a CurseForge pack zip before giving up.
+    let index = match modpack::read_index(&path) {
+        Ok(index) => index,
+        Err(_) => return install_cf_pack_with(host, state, path, None, name).await,
+    };
+    let (loader, loader_version) = index.loader_info();
+    let game_version = index.game_version();
+
+    let mut instance = Instance::new(name.unwrap_or_else(|| index.name.clone()), &game_version, loader);
+    instance.id = state.instances.read().await.free_id(&state.paths, &instance.name, None);
+    instance.loader_version = loader_version.clone();
+    instance.notes = index.summary.clone();
+
+    let dir = game_dir(&state.paths, &instance);
+    let new_dir = NewInstanceDir::create(state, &instance)?;
+
+    let installed = async {
+        if let Some(version) = loader_version.as_deref() {
+            if loader != LoaderKind::Vanilla {
+                let java_path = match loader {
+                    LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(host)).await?.as_path(),
+                    _ => PathBuf::from("java"),
+                };
+                loader::install_loader(&state.http, &state.paths, &dir, loader, &game_version, version, &java_path, state.sink(host)).await?;
+            }
+        }
+        let concurrency = state.settings.read().await.concurrent_downloads;
+        modpack::install(&state.http, &state.modrinth_base().await, &path, &dir, concurrency, state.sink(host)).await
+    }
+    .await;
+    let mut projects = new_dir.keep_if_ok(installed)?;
+
+    // A file on disk carries no Modrinth ids: the pack is remembered by name only.
+    projects.push(InstalledProject {
+        project_id: String::new(),
+        version_id: index.version_id.clone(),
+        title: index.name.clone(),
+        icon_url: None,
+        project_type: "modpack".into(),
+        files: vec![],
+        installed_at: Some(chrono::Utc::now().to_rfc3339()),
+    });
+    instance.installed_projects = projects;
+
+    state.seed_server_list(&game_dir(&state.paths, &instance)).await;
+    {
+        let mut store = state.instances.write().await;
+        store.instances.push(instance.clone());
+        store.persist(&state.paths, &instance.id)?;
+    }
+    Ok(instance)
 }
 
 #[cfg(test)]

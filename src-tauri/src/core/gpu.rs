@@ -1,4 +1,5 @@
-//! Graphics card choice for the game (Settings > General > "Use the fast graphics card").
+//! Graphics card choice for the game (Settings > General > "Use the fast graphics card"), and for the
+//! launcher itself (the native app's Settings > Appearance > Graphics).
 //!
 //! On a laptop with two graphics cards Windows often runs Java on the slow, power-saving one, which can
 //! halve Minecraft's frame rate. Windows keeps a per-program choice under
@@ -26,6 +27,25 @@ pub fn prefer_fast_gpu(java: &std::path::Path) {
     }
     #[cfg(not(windows))]
     let _ = java;
+}
+
+/// Ask Windows to run `program` (the launcher itself) on the graphics card (`dedicated`) or on the
+/// built-in graphics, as the player chose in Orbit. Unlike the game's entry this one is always written:
+/// it is the player's own choice. Windows uses it from the next start of that program.
+pub fn set_program_gpu(program: &std::path::Path, dedicated: bool) {
+    #[cfg(windows)]
+    {
+        let program = program.to_string_lossy().to_string();
+        let value = if dedicated { "GpuPreference=2;" } else { "GpuPreference=1;" };
+        if reg::read(&program).as_deref() == Ok(value) {
+            return;
+        }
+        if let Err(code) = reg::write(&program, value) {
+            log::warn!("gpu: couldn't set the graphics preference for {program} (error {code})");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (program, dedicated);
 }
 
 #[cfg(windows)]

@@ -37,6 +37,11 @@ use crate::state::AppState;
 /// the report as-is.
 #[tauri::command]
 pub async fn scan_instance(state: State<'_, AppState>, id: String) -> Result<ScanReport> {
+    scan_instance_with(&state, id).await
+}
+
+/// [`scan_instance`] without Tauri.
+pub async fn scan_instance_with(state: &AppState, id: String) -> Result<ScanReport> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let dir = game_dir(&state.paths, &instance);
     let started = Instant::now();
@@ -64,7 +69,7 @@ pub async fn scan_instance(state: State<'_, AppState>, id: String) -> Result<Sca
         .filter(|file| !file.sha1.is_empty())
         .map(|file| file.sha1.clone())
         .collect();
-    let known = lookup_provenance(&state, &hashes).await;
+    let known = lookup_provenance(state, &hashes).await;
     let provenance_checked = known.is_some();
     if let Some(known) = known {
         apply_provenance(&mut files, &known);

@@ -13,7 +13,7 @@ use crate::core::modpack;
 use crate::core::path_security::{canonical_path_is_within, is_safe_filename};
 use crate::core::{java, launch};
 use crate::error::{LauncherError, Result};
-use crate::state::AppState;
+use crate::state::{AppState, Host};
 
 /// Payload used when creating a new instance.
 #[derive(Debug, Clone, Deserialize)]
@@ -35,16 +35,26 @@ pub struct CreateInstanceArgs {
 
 #[tauri::command]
 pub async fn instance_list(state: State<'_, AppState>) -> Result<Vec<launch::InstanceSummary>> {
+    Ok(instance_list_with(&state).await)
+}
+
+/// [`instance_list`] without Tauri.
+pub async fn instance_list_with(state: &AppState) -> Vec<launch::InstanceSummary> {
     let store = state.instances.read().await;
-    Ok(store
+    store
         .instances
         .iter()
         .map(|i| launch::summarize(&state.paths, i))
-        .collect())
+        .collect()
 }
 
 #[tauri::command]
 pub async fn instance_get(state: State<'_, AppState>, id: String) -> Result<Instance> {
+    instance_get_with(&state, id).await
+}
+
+/// [`instance_get`] without Tauri.
+pub async fn instance_get_with(state: &AppState, id: String) -> Result<Instance> {
     Ok(state.instances.read().await.get(&id)?.clone())
 }
 
@@ -86,6 +96,12 @@ pub async fn instance_create(
     state: State<'_, AppState>,
     args: CreateInstanceArgs,
 ) -> Result<Instance> {
+    let host = Host::from(&app);
+    instance_create_with(&host, &state, args).await
+}
+
+/// [`instance_create`] for any host (Orbit Client's install creates its instance through it).
+pub async fn instance_create_with(host: &Host, state: &AppState, args: CreateInstanceArgs) -> Result<Instance> {
     let name = args.name.trim();
     if name.is_empty() {
         return Err(LauncherError::msg("Give your instance a name."));
@@ -137,7 +153,7 @@ pub async fn instance_create(
 
         // Forge-family installers need a Java runtime of their own.
         let java_path = match instance.loader {
-            LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&app)).await?.as_path(),
+            LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&host)).await?.as_path(),
             _ => PathBuf::from("java"),
         };
 
@@ -149,7 +165,7 @@ pub async fn instance_create(
             &instance.game_version,
             &loader_version,
             &java_path,
-            state.sink(&app),
+            state.sink(&host),
         )
         .await?;
 
@@ -169,7 +185,12 @@ pub async fn instance_create(
 }
 
 #[tauri::command]
-pub async fn instance_update(state: State<'_, AppState>, mut instance: Instance) -> Result<Instance> {
+pub async fn instance_update(state: State<'_, AppState>, instance: Instance) -> Result<Instance> {
+    instance_update_with(&state, instance).await
+}
+
+/// [`instance_update`] without Tauri.
+pub async fn instance_update_with(state: &AppState, mut instance: Instance) -> Result<Instance> {
     let name = instance.name.trim();
     if name.is_empty() {
         return Err(LauncherError::msg("The instance name can't be empty."));
@@ -210,6 +231,11 @@ pub async fn instance_rename(
     id: String,
     name: String,
 ) -> Result<Instance> {
+    instance_rename_with(&state, id, name).await
+}
+
+/// [`instance_rename`] without Tauri. The returned instance may have a new id (its folder follows the name).
+pub async fn instance_rename_with(state: &AppState, id: String, name: String) -> Result<Instance> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(LauncherError::msg("The instance name can't be empty."));
@@ -237,6 +263,11 @@ pub async fn instance_duplicate(
     id: String,
     name: Option<String>,
 ) -> Result<Instance> {
+    instance_duplicate_with(&state, id, name).await
+}
+
+/// [`instance_duplicate`] without Tauri.
+pub async fn instance_duplicate_with(state: &AppState, id: String, name: Option<String>) -> Result<Instance> {
     // The game holds its worlds' files open while it runs (and locks them on
     // Windows), so a copy taken now would fail partway or catch them mid-write.
     if state.is_running(&id).await {
@@ -315,6 +346,11 @@ pub async fn instance_delete(
     id: String,
     delete_files: bool,
 ) -> Result<()> {
+    instance_delete_with(&state, id, delete_files).await
+}
+
+/// [`instance_delete`] without Tauri.
+pub async fn instance_delete_with(state: &AppState, id: String, delete_files: bool) -> Result<()> {
     if id.is_empty()
         || id == "."
         || id == ".."
@@ -358,6 +394,18 @@ pub async fn instance_install_loader(
     loader_version: Option<String>,
     force: Option<bool>,
 ) -> Result<Instance> {
+    let host = Host::from(&app);
+    instance_install_loader_with(&host, &state, id, loader_version, force).await
+}
+
+/// [`instance_install_loader`] for any host (launches and Orbit Client's repair call it too).
+pub async fn instance_install_loader_with(
+    host: &Host,
+    state: &AppState,
+    id: String,
+    loader_version: Option<String>,
+    force: Option<bool>,
+) -> Result<Instance> {
     let (instance, dir) = {
         let store = state.instances.read().await;
         let instance = store.get(&id)?.clone();
@@ -393,7 +441,7 @@ pub async fn instance_install_loader(
     };
 
     let java_path = match instance.loader {
-        LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&app)).await?.as_path(),
+        LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&host)).await?.as_path(),
         _ => PathBuf::from("java"),
     };
 
@@ -413,7 +461,7 @@ pub async fn instance_install_loader(
         &instance.game_version,
         &resolved,
         &java_path,
-        state.sink(&app),
+        state.sink(&host),
     )
     .await?;
 
@@ -533,6 +581,11 @@ fn is_managed_content_file(root: &std::path::Path, path: &std::path::Path) -> bo
 
 #[tauri::command]
 pub async fn instance_content(state: State<'_, AppState>, id: String) -> Result<Vec<ContentEntry>> {
+    instance_content_with(&state, id).await
+}
+
+/// [`instance_content`] without Tauri.
+pub async fn instance_content_with(state: &AppState, id: String) -> Result<Vec<ContentEntry>> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let dir = game_dir(&state.paths, &instance);
 
@@ -588,6 +641,11 @@ pub async fn instance_toggle_content(
     path: String,
     enabled: bool,
 ) -> Result<String> {
+    instance_toggle_content_with(&state, id, path, enabled).await
+}
+
+/// [`instance_toggle_content`] without Tauri. Returns the file's new path.
+pub async fn instance_toggle_content_with(state: &AppState, id: String, path: String, enabled: bool) -> Result<String> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let root = game_dir(&state.paths, &instance);
     let source = PathBuf::from(&path);
@@ -616,6 +674,11 @@ pub async fn instance_delete_content(
     id: String,
     path: String,
 ) -> Result<()> {
+    instance_delete_content_with(&state, id, path).await
+}
+
+/// [`instance_delete_content`] without Tauri.
+pub async fn instance_delete_content_with(state: &AppState, id: String, path: String) -> Result<()> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let root = game_dir(&state.paths, &instance);
     let target = PathBuf::from(&path);
@@ -647,6 +710,11 @@ pub async fn instance_import_files(
     paths: Vec<String>,
     folder: Option<String>,
 ) -> Result<usize> {
+    instance_import_files_with(&state, id, paths, folder).await
+}
+
+/// [`instance_import_files`] without Tauri. Returns how many files were copied in.
+pub async fn instance_import_files_with(state: &AppState, id: String, paths: Vec<String>, folder: Option<String>) -> Result<usize> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let folder = folder.unwrap_or_else(|| "mods".into());
     if !matches!(folder.as_str(), "mods" | "resourcepacks" | "shaderpacks" | "datapacks") {
@@ -779,6 +847,7 @@ pub async fn modpack_import(
     path: String,
     name: Option<String>,
 ) -> Result<Instance> {
+    let host = Host::from(&app);
     let pack = PathBuf::from(&path);
 
     // Not an .mrpack? Try a CurseForge pack zip before giving up.
@@ -808,7 +877,7 @@ pub async fn modpack_import(
     if let Some(version) = loader_version.as_deref() {
         if loader != LoaderKind::Vanilla {
             let java_path = match loader {
-                LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&app)).await?.as_path(),
+                LoaderKind::Forge | LoaderKind::NeoForge => java::for_installer(&state.http, &state.paths, state.sink(&host)).await?.as_path(),
                 _ => PathBuf::from("java"),
             };
             loader::install_loader(
@@ -819,7 +888,7 @@ pub async fn modpack_import(
                 &game_version,
                 version,
                 &java_path,
-                state.sink(&app),
+                state.sink(&host),
             )
             .await?;
         }
@@ -832,7 +901,7 @@ pub async fn modpack_import(
         &pack,
         &dir,
         concurrency,
-        state.sink(&app),
+        state.sink(&host),
     )
     .await?;
 
@@ -869,6 +938,11 @@ pub async fn modpack_export(
     id: String,
     target: String,
 ) -> Result<String> {
+    modpack_export_with(&state, id, target).await
+}
+
+/// [`modpack_export`] without Tauri.
+pub async fn modpack_export_with(state: &AppState, id: String, target: String) -> Result<String> {
     let instance = state.instances.read().await.get(&id)?.clone();
     let dir = game_dir(&state.paths, &instance);
 
