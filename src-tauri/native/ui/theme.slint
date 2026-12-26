@@ -347,6 +347,7 @@ export component Button inherits Rectangle {
 // A round glass button with one icon.
 export component RoundButton inherits Glass {
     in property <string> icon;
+    out property <bool> hovered: ta.has-hover;
     in property <int> badge: 0;
     callback clicked;
     width: 34px;

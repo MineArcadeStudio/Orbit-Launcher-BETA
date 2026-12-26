@@ -376,5 +376,5 @@ export component AppWindow inherits Window {
     animate splash-fade { duration: 380ms; easing: ease-out; }
     if splash-fade > 0.01 && !Intro.active: Splash { opacity: root.splash-fade; }
     // The very first start has its own opening instead.
-    if Intro.active: IntroScene { width: 100%; height: 100%; }
+    if Intro.active: IntroScene { width: 100%; height: 100%; stage: Shell.boot-stage; }
 }

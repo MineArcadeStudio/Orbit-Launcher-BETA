@@ -1,5 +1,5 @@
-//! The first start's intro (ui/intro.slint): blue energy, Orbit's two stars, and a swoop into the launcher.
-//! Shown once per PC (`"intro": true` in native-news.json), never with Reduce motion on.
+//! The intro on every start (ui/intro.slint): blue energy, Orbit's two stars, and a swoop into the launcher.
+//! Never with Reduce motion on: then it's the plain splash.
 //! The energy is a run of small grey JPEGs, 30 a second, coloured here and scaled up by the window.
 
 use std::cell::{Cell, RefCell};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Global, Image, SharedPixelBuffer, Timer, TimerMode};
 
-use crate::ctx::{App, Pixels};
+use crate::ctx::Pixels;
 use crate::{AppWindow, Intro, Shell, Theme};
 
 /// Each frame: its length (u32, little endian), then the JPEG.
@@ -92,13 +92,10 @@ pub fn then(ui: &AppWindow, f: impl FnOnce(&AppWindow) + 'static) {
 }
 
 /// Before anything that waits for it (`then`), after the settings are read.
-pub fn init(app: &App, ui: &AppWindow) {
-    if crate::news::prefs(app).get("intro").and_then(|v| v.as_bool()) == Some(true) || Theme::get(ui).get_reduce_motion() {
+pub fn init(ui: &AppWindow) {
+    if Theme::get(ui).get_reduce_motion() {
         return;
     }
-    crate::news::save_prefs(app, |p| {
-        p.insert("intro".into(), true.into());
-    });
     let g = Intro::get(ui);
     g.set_active(true);
     g.on_skip(|| T.with(|t| t.set(t.get().max(GO))));

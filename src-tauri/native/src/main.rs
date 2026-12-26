@@ -189,7 +189,7 @@ fn main() {
     account::init(&app, &ui);
     friends::init(&app, &ui);
     settings::init(&app, &ui);
-    intro::init(&app, &ui);
+    intro::init(&ui);
     discover::init(&app, &ui);
     instance_page::init(&app, &ui);
     create::init(&app, &ui);

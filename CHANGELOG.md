@@ -4,6 +4,14 @@ What changed in each Orbit Launcher release. The release build copies the sectio
 version onto the GitHub release page (and the Discord announcement), so write it for players:
 what they will notice, then what was fixed. A release without a section here does not build.
 
+## v0.7.0-beta.2
+
+**The intro now plays every time you open Orbit.**
+
+- **Intro on every start.** Click or press any key to skip it, or turn on Reduce motion in Settings to go without.
+- **The pencil on an instance card works.** It opens that instance's page; before, it only selected the card.
+- **Encrypted chats in game.** With Orbit Client v1.1.14-beta.1 or newer you can read them in Minecraft too.
+
 ## v0.7.0-beta.1
 
 **A new launcher. Orbit has been rebuilt as a native Windows app with a new design.**
@@ -17,7 +25,6 @@ It updates in place: your instances, worlds, accounts and settings stay where th
 - **End-to-end encrypted messages.** When everyone in a chat has an Orbit that supports it, only you and they can read it,
   not even Orbit's server. The chat says Encrypted, and its menu has a safety code to compare. A new PC can't open messages
   from before you used Orbit on it.
-  Read these chats in the launcher for now: the game can open them once Orbit Client 1.1.14 is out.
 - **Party Chat calls.** Call friends in the game or in either launcher. Pick your microphone and speakers, and turn noise
   suppression on or off, in Settings > Voice chat.
 - **Friends beside you.** Keep your friends open at the side of the Play page, or tuck them away behind the friends button.

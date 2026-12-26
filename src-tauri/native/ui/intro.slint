@@ -1,5 +1,5 @@
-// The first start: blue energy rushes in, Orbit's two stars swing round and lock together in the middle,
-// then swoop up into the top bar while the energy clears and the launcher is there. Shown once.
+// Every start: blue energy rushes in, Orbit's two stars swing round and lock together in the middle,
+// then swoop up into the top bar while the energy clears and the launcher is there.
 // Rust (src/intro.rs) runs the clock and hands over the energy's frames.
 import { Theme } from "theme.slint";
 
@@ -27,6 +27,11 @@ export component SmallStar inherits Star {
 }
 
 export component IntroScene inherits Rectangle {
+    // What the launcher is loading, shown when that takes more than a moment.
+    in property <string> stage;
+    property <bool> slow: false;
+    Timer { interval: 1500ms; running: Intro.t == 0 && !root.slow; triggered => { root.slow = true; } }
+
     // The energy's frames are made around these two moments (seconds).
     out property <float> hit: 1.0;
     out property <float> go: 2.25;
@@ -48,6 +53,12 @@ export component IntroScene inherits Rectangle {
     Rectangle { background: #03050a; opacity: 1 - smooth(part(root.go + 0.08, root.go + 0.75)); }
     Image { width: 100%; height: 100%; source: Intro.energy; image-fit: cover; }
 
+    Text {
+        y: root.height - 64px; width: 100%; horizontal-alignment: center;
+        text: root.stage; color: Theme.dim; font-size: 13px;
+        opacity: root.slow && Intro.t == 0 ? 1 : 0;
+        animate opacity { duration: 250ms; }
+    }
     logo := Rectangle {
         // the top bar's own logo: 42px at 24,19
         property <float> px: root.leave;

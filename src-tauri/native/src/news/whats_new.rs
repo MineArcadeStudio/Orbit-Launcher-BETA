@@ -63,6 +63,19 @@ fn rows(section: &str) -> Vec<NoteRow> {
         .collect()
 }
 
+/// This version's notes, then those of the betas before it: not everyone had each one.
+fn notes(version: &str) -> Vec<NoteRow> {
+    let mut all = section(version).map(|s| rows(&s)).unwrap_or_default();
+    if let Some((base, n)) = version.split_once("-beta.").and_then(|(v, n)| Some((v, n.parse::<u32>().ok()?))) {
+        for n in (1..n).rev() {
+            let Some(s) = section(&format!("{base}-beta.{n}")) else { continue };
+            all.push(NoteRow { kind: "h".into(), title: format!("Beta {n}").into(), text: Default::default() });
+            all.extend(rows(&s));
+        }
+    }
+    all
+}
+
 /// "0.7.0-beta.1" as ("v0.7.0", "Beta 1").
 fn names(version: &str) -> (String, String) {
     match version.split_once("-beta.") {
@@ -97,7 +110,7 @@ pub fn init(app: &Arc<App>, ui: &AppWindow, new_player: bool) {
     if super::prefs(app).get("whats-new").and_then(|v| v.as_str()) == Some(version.as_str()) {
         return;
     }
-    let rows = section(&version).map(|s| rows(&s)).unwrap_or_default();
+    let rows = notes(&version);
     if new_player || rows.is_empty() {
         return seen(app);
     }
@@ -129,7 +142,8 @@ mod tests {
 
     #[test]
     fn this_version_has_notes() {
-        let rows = rows(&section(env!("CARGO_PKG_VERSION")).expect("CHANGELOG.md has no section for this version"));
+        assert!(section(env!("CARGO_PKG_VERSION")).is_some(), "CHANGELOG.md has no section for this version");
+        let rows = notes(env!("CARGO_PKG_VERSION"));
         assert_eq!(rows[0].kind, "lead");
         assert!(rows.iter().filter(|r| r.kind == "item" && !r.title.is_empty() && !r.text.is_empty()).count() > 5);
         assert!(rows.iter().all(|r| !r.title.contains("**") && !r.text.contains("**") && !r.text.contains('\n')));
@@ -141,6 +155,14 @@ mod tests {
         let got: Vec<_> = r.iter().map(|r| (r.kind.as_str(), r.title.as_str(), r.text.as_str())).collect();
         assert_eq!(got, [("lead", "", "Big one."), ("h", "Fixes", ""), ("item", "Faster", "It is quicker."), ("item", "", "News has a tab."), ("p", "", "Bye now.")]);
         assert!(section("0.0.0").is_none());
+    }
+
+    #[test]
+    fn earlier_betas_follow() {
+        let r = notes("0.7.0-beta.2");
+        let at = r.iter().position(|r| r.kind == "h" && r.title == "Beta 1").expect("beta 1's notes");
+        assert!(at > 0 && r[at + 1..].iter().any(|r| r.title == "Play page"));
+        assert!(!notes("0.7.0-beta.1").iter().any(|r| r.title.starts_with("Beta ")));
     }
 
     #[test]
