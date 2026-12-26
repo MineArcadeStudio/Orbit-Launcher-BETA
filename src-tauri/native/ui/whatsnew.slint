@@ -1,0 +1,126 @@
+// The first start of a new version: its artwork lights up, swoops aside, and what changed comes in next to it.
+import { Theme, Icon, Button, Scroll } from "theme.slint";
+
+// kind: "lead" (the first lines), "h" (a heading), "item" (a title and what it means) or "p".
+export struct NoteRow { kind: string, title: string, text: string }
+
+export global WhatsNew {
+    in-out property <bool> open;
+    // "v0.7.0" and, for a beta, "Beta 1"
+    in property <string> version;
+    in property <string> edition;
+    // Whether the artwork is this version's; without it the version is just written out.
+    in property <bool> has-art;
+    in property <[NoteRow]> rows;
+    // Seen: not shown again for this version.
+    callback done();
+}
+
+component Notes inherits VerticalLayout {
+    alignment: start;
+    for r[i] in WhatsNew.rows: VerticalLayout {
+        padding-top: i == 0 ? 0px : r.kind == "h" ? 30px : 18px;
+        spacing: 4px;
+        if r.title != "": Text {
+            text: r.title; color: Theme.text; wrap: word-wrap;
+            font-size: r.kind == "h" ? 19px : 15px; font-weight: r.kind == "h" ? 700 : 600;
+        }
+        if r.text != "": Text {
+            text: r.text; wrap: word-wrap;
+            color: r.kind == "lead" ? Theme.text : Theme.dim; font-size: r.kind == "lead" ? 16px : 14px;
+        }
+    }
+}
+
+export component WhatsNewScreen inherits Rectangle {
+    callback drag();
+    callback window-button(string);
+    // the artwork's own edge colour, so it has no edges
+    property <color> black: #121212;
+
+    property <bool> on: false;
+    property <bool> aside: Theme.reduce-motion;
+    property <bool> leaving: false;
+    Timer { interval: 16ms; running: true; property <int> ticks; triggered => { self.ticks += 1; if (self.ticks >= 3) { self.running = false; root.on = true; } } }
+    // long enough to take in the artwork
+    Timer { interval: 2300ms; running: root.on && !root.aside; triggered => { root.aside = true; } }
+    Timer { interval: Theme.reduce-motion ? 1ms : 330ms; running: root.leaving; triggered => { self.running = false; WhatsNew.done(); } }
+
+    property <float> shown: root.on && !root.leaving ? 1 : 0;
+    animate shown { duration: Theme.reduce-motion ? 0ms : 320ms; easing: ease-out; }
+    property <float> lit: root.on ? 1 : 0;
+    animate lit { duration: Theme.reduce-motion ? 0ms : 420ms; delay: Theme.reduce-motion ? 0ms : 330ms; easing: ease-out; }
+    property <float> beams: root.on ? 1 : 0;
+    animate beams { duration: Theme.reduce-motion ? 0ms : 1100ms; delay: Theme.reduce-motion ? 0ms : 420ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    // 0: the artwork in the middle, 1: beside the notes
+    property <float> k: root.aside ? 1 : 0;
+    animate k { duration: Theme.reduce-motion ? 0ms : 900ms; easing: cubic-bezier(0.5, 0, 0.15, 1); }
+
+    property <length> notes-w: min(620px, root.width * 0.46);
+    property <length> art-w: min(root.width * 0.44, 700px);
+    property <length> side: max(0px, (root.width - root.art-w - root.notes-w - 40px) / 2);
+
+    function next() { if (root.aside) { root.leaving = true; } else { root.aside = true; } }
+
+    background: root.black.with-alpha(root.shown);
+    // Dragging the empty parts moves the window, the wheel scrolls the notes, and a click during the artwork goes on.
+    TouchArea {
+        clicked => { if (!root.aside) { root.aside = true; } }
+        moved => { if (self.pressed && (abs(self.mouse-x - self.pressed-x) > 3px || abs(self.mouse-y - self.pressed-y) > 3px)) { root.drag(); } }
+        scroll-event(e) => { if (root.aside && e.delta-y != 0) { list.glide-y(e.delta-y); return accept; } reject }
+    }
+    keys := FocusScope { key-pressed(e) => { root.next(); accept } }
+    init => { keys.focus(); }
+
+    if WhatsNew.has-art: Rectangle {
+        property <length> from: min(root.width, root.height);
+        width: self.from + (root.art-w - self.from) * root.k; height: self.width;
+        x: (root.width - self.from) / 2 * (1 - root.k) + root.side * root.k;
+        y: (root.height - self.height) / 2 - sin(root.k * 180deg) * 36px;
+        // not before the black behind it is all there, or its own black would show as a square
+        opacity: root.leaving || root.shown > 0.99 ? root.shown : 0; clip: true;
+        Image {
+            width: 100%; height: 100%; source: @image-url("../assets/v0.7.0.jpg"); image-fit: fill; opacity: root.lit;
+            transform-origin: { x: self.width / 2, y: self.height * 0.51 };
+            transform-scale: (1.08 - 0.08 * root.beams) * 100%;
+        }
+        // two shutters over the beams, drawing back from the letters
+        up := Rectangle { y: 0; height: parent.height * 0.36 * (1 - root.beams); background: root.black; }
+        Rectangle { y: up.height - 1px; height: parent.height * 0.12; background: @linear-gradient(180deg, root.black 0%, root.black.with-alpha(0) 100%); opacity: 1 - root.beams; }
+        down := Rectangle { height: parent.height * 0.32 * (1 - root.beams); y: parent.height - self.height; background: root.black; }
+        Rectangle { height: parent.height * 0.12; y: down.y - self.height + 1px; background: @linear-gradient(0deg, root.black 0%, root.black.with-alpha(0) 100%); opacity: 1 - root.beams; }
+        // the ends of the beams melt away
+        Rectangle { y: 0; height: parent.height * 0.16; background: @linear-gradient(180deg, root.black 0%, root.black.with-alpha(0) 100%); }
+        Rectangle { height: parent.height * 0.16; y: parent.height - self.height; background: @linear-gradient(0deg, root.black 0%, root.black.with-alpha(0) 100%); }
+    }
+    if !WhatsNew.has-art: Text {
+        x: (root.width - self.width) / 2 * (1 - root.k) + (root.side + (root.art-w - self.width) / 2) * root.k; y: (root.height - self.height) / 2;
+        width: self.preferred-width; text: WhatsNew.version; color: white; opacity: root.lit * root.shown;
+        font-family: Theme.display; font-size: min(120px, root.art-w * 0.24); font-weight: 800;
+    }
+
+    Rectangle {
+        x: root.side + root.art-w + 40px + (1 - root.k) * 160px; y: 0;
+        width: root.notes-w; height: parent.height; opacity: clamp((root.k - 0.35) / 0.65, 0, 1) * root.shown;
+        visible: root.k > 0.3;
+        title := Text { x: 0; y: 74px; width: self.preferred-width; height: self.preferred-height; text: "What's new"; color: Theme.text; font-family: Theme.display; font-size: 38px; font-weight: 700; letter-spacing: -0.6px; }
+        if WhatsNew.edition != "": Text { x: title.width + 14px; y: title.y + title.height - self.height - 6px; text: WhatsNew.edition; color: Theme.dim; font-size: 15px; }
+        list := Scroll {
+            x: 0; y: title.y + title.height + 18px; width: parent.width; height: parent.height - self.y - 100px;
+            content-width: self.width; content-height: notes.preferred-height + 40px;
+            notes := Notes { x: 0; y: 0; width: list.width - 20px; height: self.preferred-height; }
+        }
+        Rectangle { y: list.y + list.height - 44px; height: 44px; background: @linear-gradient(0deg, root.black 0%, root.black.with-alpha(0) 100%); }
+        Button { x: 0; y: parent.height - 76px; width: self.preferred-width; height: 40px; primary: true; text: "Continue"; clicked => { root.next(); } }
+    }
+
+    // the window's own buttons, as in the top bar
+    HorizontalLayout {
+        x: parent.width - self.width - 14px; y: 21px; width: 126px; height: 42px; opacity: root.shown;
+        for b in ["min", "max", "x"]: Rectangle {
+            width: 42px;
+            Icon { name: b; width: 14px; height: 14px; x: 14px; y: 14px; stroke: wta.has-hover ? Theme.text : Theme.dim; }
+            wta := TouchArea { clicked => { root.window-button(b); } }
+        }
+    }
+}

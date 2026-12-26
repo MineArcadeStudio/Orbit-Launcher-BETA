@@ -1,9 +1,10 @@
-# Builds signed release bundles for every platform and publishes them as a
-# GitHub Release. The Tauri CLI generates `latest.json` (the manifest the
-# in-app updater polls) and signs every bundle with TAURI_SIGNING_PRIVATE_KEY.
+# Builds the native launcher (src-tauri/native), packs it into the signed Windows installer and publishes
+# it as a GitHub Release with `latest.json`, the feed the in-app updater reads. The Tauri CLI only makes
+# and signs the installer (with TAURI_SIGNING_PRIVATE_KEY): same installer, folder and exe name as before,
+# so launchers up to 0.6.11 update into the native one in place.
 #
 # Releasing: write the version's notes in CHANGELOG.md, bump the version in
-# package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json, then push a tag:
+# package.json, src-tauri/Cargo.toml, src-tauri/native/Cargo.toml and src-tauri/tauri.conf.json, then push a tag:
 #
 #   git tag v0.2.0 && git push origin v0.2.0
 #
@@ -38,34 +39,25 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          # macOS builds one app for Apple Silicon and Intel Macs together (universal).
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          toolchain: stable
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
-            src-tauri
+            src-tauri/native
             setup
-
-      - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget \
-            file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev rpm
-          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
 
       - name: Install the Tauri CLI
         run: npm ci
@@ -83,63 +75,69 @@ jobs:
           fi
           { echo 'body<<ORBIT_NOTES_END'; printf '%s\n' "$notes"; echo 'ORBIT_NOTES_END'; } >> "$GITHUB_OUTPUT"
 
+      # The version is written in four places; a mismatch would publish a launcher that updates to itself forever.
+      - name: Check the version
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          for f in package.json src-tauri/tauri.conf.json; do
+            [ "$(node -p "require('./$f').version")" = "$want" ] || { echo "::error::$f isn't $want"; exit 1; }
+          done
+          for f in src-tauri/Cargo.toml src-tauri/native/Cargo.toml; do
+            tr -d '\r' < "$f" | grep -qx "version = \"$want\"" || { echo "::error::$f isn't $want"; exit 1; }
+          done
+
       # Orbit Setup (setup/), the animated installer and updater. This first build has no launcher inside it:
       # it ships next to orbit-launcher.exe (tauri.setup.conf.json) and installs updates the launcher hands it.
       - name: Build Orbit Setup for updates
-        if: matrix.platform == 'windows-latest'
         shell: bash
         run: |
-          cargo build --release --manifest-path setup/Cargo.toml
+          cargo build --release --locked --manifest-path setup/Cargo.toml
           mkdir -p src-tauri/binaries
           cp setup/target/release/orbit-setup.exe src-tauri/binaries/orbit-setup-x86_64-pc-windows-msvc.exe
-          # tauri-action looks for a tauri.conf.json to find the app and would pick up Orbit Setup's: hide it
-          # until the launcher is published.
-          mv setup/tauri.conf.json setup/tauri.conf.json.hold
 
-      - name: Build and publish
-        id: build
-        uses: tauri-apps/tauri-action@v1
+      - name: Build the launcher
+        run: cargo build --release --locked --manifest-path src-tauri/native/Cargo.toml
+
+      # `tauri bundle` packs whatever is at target/release/orbit-launcher.exe. Run in src-tauri, so it can't
+      # pick up Orbit Setup's tauri.conf.json.
+      - name: Make the installer
+        shell: bash
+        working-directory: src-tauri
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          args: --bundles nsis --config src-tauri/tauri.setup.conf.json
-          # Point the Windows updater entry at the NSIS installer (per-user, no
-          # elevation), which is what the passive install mode expects.
-          updaterJsonPreferNsis: true
-          uploadUpdaterSignatures: false
-          tagName: ${{ github.ref_name }}
-          releaseName: Orbit Launcher ${{ github.ref_name }}
-          releaseBody: |
-            ${{ steps.notes.outputs.body }}
+        run: |
+          mkdir -p target/release
+          cp native/target/release/orbit-launcher-native.exe target/release/orbit-launcher.exe
+          npx tauri bundle --bundles nsis --config tauri.setup.conf.json
 
-            **Beta build (Windows).** The easy way in: Orbit Launcher > Settings > Beta & help > Be a beta
-            tester, then Settings > Updates. Or download and run `Orbit-Launcher-Setup.exe` from here.
-            Turn Be a beta tester off to go back to the stable release.
-          releaseDraft: false
-          # Not a pre-release: the launcher reads this repo's releases/latest, which skips pre-releases.
-          prerelease: false
+      # The installer people download: Orbit Setup again, now with the installer just built inside it.
+      - name: Build Orbit-Launcher-Setup.exe
+        shell: bash
+        run: |
+          nsis="$(pwd)/$(ls src-tauri/target/release/bundle/nsis/*_x64-setup.exe | head -n 1)"
+          echo "Payload: $nsis"
+          ORBIT_SETUP_PAYLOAD="$nsis" ORBIT_SETUP_VERSION="${GITHUB_REF_NAME#v}" cargo build --release --locked --manifest-path setup/Cargo.toml
+          cp setup/target/release/orbit-setup.exe Orbit-Launcher-Setup.exe
 
-      # The installer people download: Orbit Setup again, now with the NSIS installer just built inside it.
-      - name: Build and upload Orbit-Launcher-Setup.exe
-        if: matrix.platform == 'windows-latest'
+      # Filled in as a draft and only then published, so nobody is offered a half-uploaded update.
+      - name: Publish
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ steps.notes.outputs.body }}
         run: |
-          mv setup/tauri.conf.json.hold setup/tauri.conf.json
-          nsis="$(pwd)/$(ls src-tauri/target/release/bundle/nsis/*_x64-setup.exe | head -n 1)"
-          echo "Payload: $nsis"
-          ORBIT_SETUP_PAYLOAD="$nsis" ORBIT_SETUP_VERSION="${GITHUB_REF_NAME#v}" cargo build --release --manifest-path setup/Cargo.toml
-          cp setup/target/release/orbit-setup.exe Orbit-Launcher-Setup.exe
-          gh release upload "$GITHUB_REF_NAME" Orbit-Launcher-Setup.exe --clobber
-
-      # A macOS app whose signature doesn't cover the whole bundle is shown as "damaged" and can't be
-      # opened at all. Fail the run (and so stop the release from looking finished) if that happens.
-      - name: Check the macOS app's signature
-        if: matrix.platform == 'macos-latest'
-        run: |
-          app=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
-          codesign --verify --deep --strict --verbose=2 "$app"
-          lipo -archs "$app/Contents/MacOS/"* | grep -q 'x86_64' && lipo -archs "$app/Contents/MacOS/"* | grep -q 'arm64'
+          tag="$GITHUB_REF_NAME"
+          { printf '%s\n\n' "$NOTES"
+            echo '**Beta build (Windows).** The easy way in: Orbit Launcher > Settings > Beta & help > Be a beta'
+            echo 'tester, then Settings > Updates. Or download and run `Orbit-Launcher-Setup.exe` from here.'
+            echo 'Turn Be a beta tester off to go back to the stable release.'
+          } > notes.md
+          nsis=$(ls src-tauri/target/release/bundle/nsis/*_x64-setup.exe | head -n 1)
+          gh release create "$tag" --draft --verify-tag --title "Orbit Launcher $tag" --notes-file notes.md "$nsis" Orbit-Launcher-Setup.exe
+          url=$(gh release view "$tag" --json assets -q '.assets[] | select(.name | endswith("_x64-setup.exe")) | .apiUrl')
+          node scripts/make-update-feed.mjs "${tag#v}" "$url" "$nsis.sig" notes.md latest.json
+          gh release upload "$tag" latest.json
+          # Not a pre-release: the launcher reads this repo's releases/latest, which skips pre-releases.
+          gh release edit "$tag" --draft=false --latest

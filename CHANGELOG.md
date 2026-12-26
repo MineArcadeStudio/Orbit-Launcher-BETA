@@ -4,6 +4,44 @@ What changed in each Orbit Launcher release. The release build copies the sectio
 version onto the GitHub release page (and the Discord announcement), so write it for players:
 what they will notice, then what was fixed. A release without a section here does not build.
 
+## v0.7.0-beta.1
+
+**A new launcher. Orbit has been rebuilt as a native Windows app with a new design.**
+
+It updates in place: your instances, worlds, accounts and settings stay where they are.
+
+### New
+- **Play page.** Your player stands in the middle, animated and wearing your Orbit cosmetics. Drag to turn them around, or
+  open the Wardrobe next to them to change what you wear.
+- **Jump straight into a world.** Your instances and worlds are just below, ready to join.
+- **End-to-end encrypted messages.** When everyone in a chat has an Orbit that supports it, only you and they can read it,
+  not even Orbit's server. The chat says Encrypted, and its menu has a safety code to compare. A new PC can't open messages
+  from before you used Orbit on it.
+  Read these chats in the launcher for now: the game can open them once Orbit Client 1.1.14 is out.
+- **Party Chat calls.** Call friends in the game or in either launcher. Pick your microphone and speakers, and turn noise
+  suppression on or off, in Settings > Voice chat.
+- **Friends beside you.** Keep your friends open at the side of the Play page, or tuck them away behind the friends button.
+- **News.** It has its own tab, and the latest posts rotate on the Play page.
+- **Your own pictures on your instances.** Cards show your latest in-game screenshot, and modpacks show their real icon. You
+  can also choose a picture yourself on the instance's page.
+- **Choose your graphics.** On PCs with both built-in and dedicated graphics, pick which one draws the launcher.
+- **A new start.** An intro plays the first time you open it, new players get a new setup screen, and each new version shows
+  you what changed.
+
+### Better
+- **No web view.** The launcher draws itself on your graphics card instead of running inside a browser engine.
+- **Import finds the launchers you have.** Only the ones installed on your PC show, with their own icons.
+- **Discover has pages.** Each category shows 20 projects at a time instead of one endless list.
+- **Microsoft sign-in.** It now shows a short code to type in on Microsoft's own page in your browser.
+
+### Fixes and safety
+- **Server invites.** A friend's invite only works if you asked to join, and shows the address first.
+- **Checked downloads.** Forge, CurseForge and Orbit Client downloads are always checked before they're used.
+- **Exported modpacks.** Your private files, such as worlds, your server list and waypoints, are left out.
+
+If something looks wrong or breaks, use Settings > Beta and help > Get logs and send us the zip. To go back to the
+regular launcher, turn off Be a beta tester in the same place and update.
+
 ## v0.6.11
 
 **Party Chat: voice calls with your Orbit friends on any server, plus groups, GIFs, Ask to join and a new installer.**

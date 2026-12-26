@@ -610,7 +610,15 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     {
         use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
         let weak = ui.as_weak();
+        // Test runs only: their pointer isn't the real one, so Windows says it left straight away.
+        let keep_pointer = std::env::var_os("ORBIT_NATIVE_NO_DRAG").is_some();
         ui.window().on_winit_window_event(move |win, event| {
+            if keep_pointer && matches!(event, WindowEvent::CursorLeft { .. }) {
+                return EventResult::PreventDefault;
+            }
+            if let WindowEvent::Resized(size) = event {
+                crate::fit_zoom(win, size.width, size.height);
+            }
             if let (WindowEvent::CursorMoved { position, .. }, Some(ui)) = (event, weak.upgrade()) {
                 let k = win.scale_factor().max(0.1);
                 pointer_moved(&ui, position.x as f32 / k, position.y as f32 / k);

@@ -106,6 +106,8 @@ pub struct AppState {
     pub presence: crate::core::discord::Presence,
     /// Friends through Orbit Client's server: where it is, and the sign-in.
     pub social: crate::core::social::Social,
+    /// End-to-end encryption of friend messages: this PC's keys and the friends'.
+    pub sealed: crate::core::sealed::Sealed,
     /// Party Chat's voice link while in a call (see `core::party`).
     pub party_voice: crate::core::party::PartyVoice,
     /// Instance folders renamed at start-up, `(old id, new id)`, for the UI to carry its
@@ -138,6 +140,7 @@ impl AppState {
         let presence = crate::core::discord::Presence::start(settings.discord_rich_presence);
 
         Ok(Self {
+            sealed: crate::core::sealed::Sealed::new(&paths.root),
             http,
             paths,
             settings: RwLock::new(settings),

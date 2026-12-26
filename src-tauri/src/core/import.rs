@@ -127,7 +127,7 @@ const LATEST_SNAPSHOT: &str = "latest-snapshot";
 
 impl ImportSource {
     /// The launchers the picker looks for, in the order it lists them.
-    const LAUNCHERS: [ImportSource; 5] = [
+    pub const LAUNCHERS: [ImportSource; 5] = [
         ImportSource::Prism,
         ImportSource::MultiMC,
         ImportSource::CurseForge,
@@ -206,6 +206,11 @@ impl ImportSource {
         roots
     }
 
+    /// Whether this launcher has a data folder on this PC.
+    pub fn has_data(self) -> bool {
+        !self.existing_roots().is_empty()
+    }
+
     fn scan_root(self, root: &Path) -> Result<Vec<ImportCandidate>> {
         match self {
             ImportSource::Prism | ImportSource::MultiMC => scan_prism(root),
@@ -225,10 +230,15 @@ impl ImportSource {
 /// runtime. Nothing here can fail as a whole: a launcher that is missing or
 /// unreadable turns into an entry in `sources` explaining itself.
 pub fn scan() -> ImportScan {
+    scan_only(&ImportSource::LAUNCHERS)
+}
+
+/// [`scan`], in these launchers only.
+pub fn scan_only(kinds: &[ImportSource]) -> ImportScan {
     let mut sources = Vec::new();
     let mut candidates = Vec::new();
 
-    for kind in ImportSource::LAUNCHERS {
+    for &kind in kinds {
         let roots = kind.existing_roots();
         let looked_at = kind
             .roots()
@@ -243,6 +253,13 @@ pub fn scan() -> ImportScan {
             match kind.scan_root(root) {
                 Ok(list) => found.extend(list),
                 Err(error) => note = Some(error.to_string()),
+            }
+        }
+
+        // MultiMC's folders are read like Prism's, but they're MultiMC's.
+        if kind == ImportSource::MultiMC {
+            for candidate in &mut found {
+                candidate.source = kind.label().to_string();
             }
         }
 

@@ -9,17 +9,21 @@ import { DiscoverPage } from "discover.slint";
 import { InstancePage } from "instance.slint";
 import { NewsPage, NewsOverlays } from "news.slint";
 import { CreateOverlays, Create } from "create.slint";
+import { Intro, IntroScene } from "intro.slint";
+import { WhatsNew, WhatsNewScreen, NoteRow } from "whatsnew.slint";
 
 // Rust reaches every area through these globals.
 export { Theme, World, Nav, Toasts, ToastItem, Progress, Lobby, Inst, VerItem, Door, Social, Friend, Accounts, Create }
 export { Person, GroupItem, ChatMsg, GifItem, Party, CallMember, CallInvite } from "friends.slint";
 export { Discover, Hit, Choice, MdBlock, VerRow, UpdRow } from "discover.slint";
-export { ImportRow } from "create.slint";
+export { ImportRow, LauncherCard } from "create.slint";
 export { Prefs, AccountRow, JavaRow, PoolRow, PickItem, FolderRow } from "account.slint";
 export { News, NewsEntry, NewsBlock, Onboarding } from "news.slint";
 export { WorldItem } from "lobby.slint";
+export { Intro }
+export { WhatsNew, NoteRow }
 export { Wardrobe, CosmeticItem, Swatch } from "wardrobe.slint";
-export { InstPage, ContentRow, WorldRow, BackupRow, ServerRow, ShotItem, LogLine, PlanetChoice, ScanRow, LoaderChoice } from "instance.slint";
+export { InstPage, ContentRow, WorldRow, BackupRow, ServerRow, ShotItem, LogLine, ScanRow, LoaderChoice } from "instance.slint";
 
 // The shell's own state.
 export global Shell {
@@ -133,9 +137,16 @@ component Splash inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: "Orbit Launcher";
+    icon: @image-url("../../icons/128x128@2x.png");
     no-frame: true;
     // Rust keeps this in step with the real window so the resize edges hide when maximized.
     in property <bool> maximized-now: false;
+    // What the layout really has, for Rust to check against the window.
+    out property <length> now-w: root.width;
+    out property <length> now-h: root.height;
+    // The top bar on a narrow window: less in it first, the window buttons always.
+    property <bool> bar-tight: root.width < 1180px;
+    property <bool> bar-crowded: root.bar-tight && Progress.active;
     min-width: 980px;
     min-height: 640px;
     background: #0d0f14;
@@ -246,12 +257,21 @@ export component AppWindow inherits Window {
     Rectangle {
         x: 0; y: 0; width: parent.width; height: 76px;
         TouchArea {
-            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Shell.drag(); } }
+            // The window moves once the pointer does, so a click or double-click never starts a drag.
+            property <bool> dragging;
+            pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.dragging = false; } }
+            moved => {
+                if (self.pressed && !self.dragging && (abs(self.mouse-x - self.pressed-x) > 3px || abs(self.mouse-y - self.pressed-y) > 3px)) {
+                    self.dragging = true;
+                    Shell.drag();
+                }
+            }
             double-clicked => { Shell.maximize(); }
         }
         HorizontalLayout {
-            padding-left: 24px; padding-right: 24px; padding-top: 18px; padding-bottom: 14px; spacing: 16px;
-            Logo { }
+            padding-left: 24px; padding-right: 160px; padding-top: 18px; padding-bottom: 14px; spacing: 16px;
+            // in the intro, the stars land on it
+            Logo { opacity: Intro.active ? clamp((Intro.t - 2.85) / 0.12, 0, 1) : 1; }
             Rectangle { width: 6px; }
             tabbar := Rectangle {
                 width: tabs.preferred-width;
@@ -289,8 +309,8 @@ export component AppWindow inherits Window {
                 advrow := HorizontalLayout {
                     x: 12px; width: self.preferred-width; spacing: 8px;
                     VerticalLayout { alignment: center; Icon { name: "gift"; width: 16px; height: 16px; stroke: Lobby.advent-open ? Theme.text : Theme.dim; } }
-                    Text { text: "Advent"; font-size: 14px; font-weight: 600; vertical-alignment: center; color: ata.has-hover || Lobby.advent-open ? Theme.text : Theme.dim; animate color { duration: Theme.quick; } }
-                    VerticalLayout {
+                    if !root.bar-crowded: Text { text: "Advent"; font-size: 14px; font-weight: 600; vertical-alignment: center; color: ata.has-hover || Lobby.advent-open ? Theme.text : Theme.dim; animate color { duration: Theme.quick; } }
+                    if !root.bar-tight && (!Progress.active || root.width > 1500px): VerticalLayout {
                         alignment: center;
                         Rectangle {
                             height: 20px; width: ltt.preferred-width + 14px; border-radius: 10px; background: #ffffff.with-alpha(0.12);
@@ -301,10 +321,11 @@ export component AppWindow inherits Window {
                 ata := TouchArea { mouse-cursor: pointer; clicked => { Lobby.advent-x = self.absolute-position.x; Lobby.advent-open = !Lobby.advent-open; if (Lobby.advent-open) { Lobby.advent-opened(); } } }
             }
             Rectangle { horizontal-stretch: 1; }
-            if Progress.active: ProgressPill { }
-            AccountCapsule { }
-            Rectangle {
-                width: 120px;
+            if Progress.active: ProgressPill { most: root.bar-crowded ? 170px : min(420px, root.width - 1020px); }
+            AccountCapsule { compact: root.bar-crowded; name-most: root.width < 1080px ? 84px : 200px; }
+        }
+        Rectangle {
+            x: parent.width - 144px; y: 18px; width: 120px; height: 44px;
                 HorizontalLayout {
                     padding-top: 4px; padding-bottom: 4px; spacing: 0px;
                     for b in ["min", "max", "x"]: Rectangle {
@@ -315,7 +336,6 @@ export component AppWindow inherits Window {
                         wta := TouchArea { clicked => { if (b == "min") { Shell.minimize(); } else if (b == "max") { Shell.maximize(); } else { Shell.close-window(); } } }
                     }
                 }
-            }
         }
     }
 
@@ -328,6 +348,11 @@ export component AppWindow inherits Window {
     SocialOverlays { }
     NewsOverlays { }
     AccountOverlays { }
+    if WhatsNew.open: WhatsNewScreen {
+        width: 100%; height: 100%;
+        drag => { Shell.drag(); }
+        window-button(b) => { if (b == "min") { Shell.minimize(); } else if (b == "max") { Shell.maximize(); } else { Shell.close-window(); } }
+    }
     // ---- resize from the edges and corners (the window has no system frame) ----
     if !root.maximized-now: Rectangle {
         property <length> e: 6px;
@@ -349,5 +374,7 @@ export component AppWindow inherits Window {
     ToastStack { x: root.width - 364px; y: 90px; width: 340px; height: root.height - 114px; }
     property <float> splash-fade: Shell.ready ? 0 : 1;
     animate splash-fade { duration: 380ms; easing: ease-out; }
-    if splash-fade > 0.01: Splash { opacity: root.splash-fade; }
+    if splash-fade > 0.01 && !Intro.active: Splash { opacity: root.splash-fade; }
+    // The very first start has its own opening instead.
+    if Intro.active: IntroScene { width: 100%; height: 100%; }
 }

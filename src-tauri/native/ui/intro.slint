@@ -1,0 +1,89 @@
+// The first start: blue energy rushes in, Orbit's two stars swing round and lock together in the middle,
+// then swoop up into the top bar while the energy clears and the launcher is there. Shown once.
+// Rust (src/intro.rs) runs the clock and hands over the energy's frames.
+import { Theme } from "theme.slint";
+
+export global Intro {
+    in property <bool> active: false;
+    // Seconds since it began.
+    in property <float> t: 0;
+    in property <image> energy;
+    callback skip();
+}
+
+// One of the two stars, on the whole logo's square. They're drawn once at full size and then only moved and scaled.
+component Star inherits Path {
+    viewbox-width: 1024; viewbox-height: 1024;
+    fill: white; stroke-width: 0;
+}
+
+// The logo's stars: in boxes of the same size and place they make the logo.
+// (A turn needs its middle set where the star is placed: Slint ignores one set in here.)
+export component BigStar inherits Star {
+    commands: "M656.834 308.064Q658 304 659.166 308.064L717.88 512.649Q720.129 520.487 728.278 520.204L940.994 512.823Q945.219 512.677 941.714 515.042L765.286 634.102Q758.527 638.663 761.314 646.326L834.066 846.35Q835.511 850.323 832.179 847.721L664.427 716.719Q658 711.7 651.573 716.719L483.821 847.721Q480.489 850.323 481.934 846.35L554.686 646.326Q557.473 638.663 550.714 634.102L374.286 515.042Q370.781 512.677 375.006 512.823L587.722 520.204Q595.871 520.487 598.12 512.649Z";
+}
+export component SmallStar inherits Star {
+    commands: "M305.39 120.126Q306 118 306.61 120.126L337.328 227.161Q338.505 231.261 342.768 231.113L454.056 227.252Q456.267 227.175 454.433 228.413L362.13 290.702Q358.593 293.089 360.052 297.098L398.114 401.746Q398.87 403.825 397.127 402.463L309.362 333.926Q306 331.3 302.638 333.926L214.873 402.463Q213.13 403.825 213.886 401.746L251.948 297.098Q253.407 293.089 249.87 290.702L157.567 228.413Q155.733 227.175 157.944 227.252L269.232 231.113Q273.495 231.261 274.672 227.161Z";
+}
+
+export component IntroScene inherits Rectangle {
+    // The energy's frames are made around these two moments (seconds).
+    out property <float> hit: 1.0;
+    out property <float> go: 2.25;
+
+    pure function part(from: float, to: float) -> float { return clamp((Intro.t - from) / (to - from), 0, 1); }
+    pure function smooth(p: float) -> float { return p * p * (3 - 2 * p); }
+
+    // 0..1: the stars coming in, and everything leaving for the launcher.
+    property <float> come: part(0.15, root.hit);
+    property <float> arrive: 1 - pow(1 - root.come, 2.6);
+    property <float> leave: smooth(part(root.go, root.go + 0.72));
+    property <length> size: 250px;
+    // How far out the stars still are, and how much of the turn is left.
+    property <length> away: (1 - root.arrive) * max(root.width, root.height) * 0.62;
+    property <angle> turn: (1 - root.arrive) * 300deg;
+    // A small kick as they lock together.
+    property <float> kick: Intro.t < root.hit ? 0 : 0.16 * pow(2.718, (root.hit - Intro.t) * 6) * cos((Intro.t - root.hit) * 14rad);
+
+    Rectangle { background: #03050a; opacity: 1 - smooth(part(root.go + 0.08, root.go + 0.75)); }
+    Image { width: 100%; height: 100%; source: Intro.energy; image-fit: cover; }
+
+    logo := Rectangle {
+        // the top bar's own logo: 42px at 24,19
+        property <float> px: root.leave;
+        property <float> py: pow(root.leave, 2.2);
+        property <length> cx: root.width / 2 + (45px - root.width / 2) * self.px;
+        property <length> cy: root.height / 2 + (40px - root.height / 2) * self.py;
+        width: root.size; height: root.size;
+        x: self.cx - self.width / 2; y: self.cy - self.height / 2;
+        opacity: smooth(part(0.15, 0.5));
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-scale: (1 + root.kick) * (1 + (42 / 250 - 1) * root.leave) * 100%;
+        transform-rotation: sin(root.leave * 180deg) * -28deg;
+
+        Image {
+            source: @image-url("../assets/intro-glow.png");
+            width: root.size * 1.6; height: root.size * 1.6;
+            x: -root.size * 0.3; y: -root.size * 0.3;
+            opacity: part(root.hit - 0.1, root.hit + 0.1) * (1 - root.leave) * (0.75 + 0.25 * cos((Intro.t - root.hit) * 5rad));
+        }
+        BigStar {
+            transform-origin: { x: self.width * 0.643, y: self.height * 0.591 };
+            width: root.size; height: root.size;
+            x: cos(35deg + root.turn) * root.away; y: sin(35deg + root.turn) * root.away;
+            transform-rotation: root.turn * 1.2;
+            transform-scale: (1 + (1 - root.arrive) * 1.6) * 100%;
+        }
+        SmallStar {
+            transform-origin: { x: self.width * 0.299, y: self.height * 0.268 };
+            width: root.size; height: root.size;
+            x: cos(215deg + root.turn) * root.away; y: sin(215deg + root.turn) * root.away;
+            transform-rotation: root.turn * -1.6;
+            transform-scale: (1 + (1 - root.arrive) * 1.2) * 100%;
+        }
+    }
+    // A click or any key goes straight to the last part.
+    TouchArea { clicked => { Intro.skip(); } }
+    keys := FocusScope { key-pressed(e) => { Intro.skip(); accept } }
+    init => { keys.focus(); }
+}

@@ -86,8 +86,9 @@ export component ToastStack inherits VerticalLayout {
 
 // The bar under the top bar while something downloads.
 export component ProgressPill inherits Glass {
+    in property <length> most: 420px;
     height: 34px;
-    width: min(420px, pr.preferred-width + 36px);
+    width: min(root.most, pr.preferred-width + 36px);
     pr := HorizontalLayout {
         padding-left: 14px; padding-right: 16px; spacing: 10px;
         Spinner { width: 14px; height: 14px; y: 10px; }

@@ -338,6 +338,17 @@ pub async fn install_loader(
     }
 }
 
+/// The SHA-1 a Maven repository lists next to a file.
+async fn maven_sha1(http: &reqwest::Client, url: &str) -> Result<String> {
+    let text = http.get(format!("{url}.sha1")).send().await?.error_for_status()?.text().await?;
+    sha1_line(&text).ok_or_else(|| LauncherError::msg("The installer's checksum couldn't be read, so it wasn't run. Try again."))
+}
+
+fn sha1_line(text: &str) -> Option<String> {
+    let hash = text.split_whitespace().next()?;
+    (hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
+}
+
 /// Forge / NeoForge: download the installer jar and run it headlessly.
 #[allow(clippy::too_many_arguments)]
 async fn run_installer(
@@ -384,7 +395,9 @@ async fn run_installer(
         "install",
         format!("Fetching the {} installer…", kind.as_str()),
     ));
-    download_one(http, &DownloadSpec::new(url, &installer), &|_| {}).await?;
+    // The installer is a program we run, so it must match the checksum its Maven lists, also when it's already here.
+    let sha1 = maven_sha1(http, &url).await?;
+    download_one(http, &DownloadSpec::new(url, &installer).with_sha1(sha1), &|_| {}).await?;
 
     let id = profile_id(kind, game_version, loader_version);
 
@@ -690,5 +703,19 @@ mod live_forge_tests {
             }
         }
         assert!(failures.is_empty(), "failed: {failures:?}");
+    }
+}
+
+#[cfg(test)]
+mod checksum_tests {
+    use super::sha1_line;
+
+    #[test]
+    fn reads_maven_checksums() {
+        let hash = "ec0293ff0776b8831f2ed90511bab76e635dda0c";
+        assert_eq!(sha1_line(hash).as_deref(), Some(hash));
+        assert_eq!(sha1_line(&format!("{}  forge.jar\n", hash.to_uppercase())).as_deref(), Some(hash));
+        assert_eq!(sha1_line("<html>Not found</html>"), None);
+        assert_eq!(sha1_line(""), None);
     }
 }

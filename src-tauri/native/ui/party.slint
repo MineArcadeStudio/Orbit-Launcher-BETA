@@ -1,5 +1,6 @@
 // Party Chat (beta): incoming calls and the call dock, drawn above every page (bottom left).
 import { Theme, Icon, Glass, Button, Spinner } from "theme.slint";
+import { Nav } from "shell.slint";
 
 // note: "Muted", "Deafened", "Joining…", "Ringing…" or empty; ringing: still being rung, not in yet.
 export struct CallMember { uuid: string, name: string, head: image, note: string, talking: bool, me: bool, ringing: bool }
@@ -18,6 +19,11 @@ export global Party {
     in property <bool> leaving;
     in property <string> problem;
     in property <string> clock;
+    // Set by the Play page: how far its bar pushes the call up.
+    in-out property <length> lift;
+    // On the Friends page calls sit under the friends list, as wide as it; the list makes room for them.
+    in-out property <length> list-w: 300px;
+    in-out property <length> stack;
     callback mute();
     callback deafen();
     callback leave();
@@ -69,25 +75,24 @@ component Head inherits Rectangle {
 
 component InviteCard inherits Glass {
     in property <CallInvite> invite;
-    width: 300px;
     height: 72px;
     border-radius: 24px;
     HorizontalLayout {
-        padding: 12px; padding-left: 14px; spacing: 12px;
-        Head { source: root.invite.head; size: 44px; y: 2px; }
+        padding: 0px; padding-left: 14px; padding-right: 14px; spacing: 12px;
+        Head { source: root.invite.head; size: 44px; y: (root.height - self.height) / 2; }
         VerticalLayout {
             alignment: center; horizontal-stretch: 1;
             Text { text: root.invite.name; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
             Text { text: root.invite.label; color: Theme.dim; font-size: 12.5px; overflow: elide; }
         }
-        if root.invite.busy: Spinner { y: 16px; }
-        CallButton { icon: "hang"; red: true; y: 4px; enabled: !root.invite.busy; clicked => { Party.decline(root.invite.party); } }
-        CallButton { icon: "phone"; on: true; y: 4px; enabled: !root.invite.busy; clicked => { Party.answer(root.invite.party); } }
+        if root.invite.busy: Spinner { y: (root.height - self.height) / 2; }
+        CallButton { icon: "hang"; red: true; y: (root.height - self.height) / 2; enabled: !root.invite.busy; clicked => { Party.decline(root.invite.party); } }
+        CallButton { icon: "phone"; on: true; y: (root.height - self.height) / 2; enabled: !root.invite.busy; clicked => { Party.answer(root.invite.party); } }
     }
 }
 
 component Dock inherits Glass {
-    width: 300px;
+    property <int> per-row: max(1, floor((root.width - 24px) / 68px));
     height: dl.preferred-height;
     border-radius: 26px;
     dl := VerticalLayout {
@@ -100,11 +105,11 @@ component Dock inherits Glass {
             Rectangle { horizontal-stretch: 1; }
             Text { text: Party.clock; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
         }
-        // Who's in the call (and who's being rung), four to a row.
+        // Who's in the call (and who's being rung).
         Rectangle {
-            height: (floor((Party.members.length + 3) / 4)) * 76px;
+            height: (ceil(Party.members.length / root.per-row)) * 76px;
             for m[i] in Party.members: VerticalLayout {
-                x: mod(i, 4) * 68px; y: floor(i / 4) * 76px; width: 64px; height: 72px; spacing: 4px;
+                x: mod(i, root.per-row) * 68px; y: floor(i / root.per-row) * 76px; width: 64px; height: 72px; spacing: 4px;
                 opacity: m.ringing ? 0.55 : 1;
                 HorizontalLayout { alignment: center; Head { source: m.head; ring: m.talking; } }
                 Text { text: m.me ? "You" : m.name; color: Theme.text; font-size: 12px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
@@ -153,10 +158,14 @@ component Dock inherits Glass {
 
 // Incoming calls stack above the dock; both sit in the bottom-left corner.
 export component CallLayer inherits Rectangle {
-    VerticalLayout {
-        x: 24px;
-        y: root.height - self.preferred-height - 24px;
-        width: 300px;
+    property <bool> by-list: Nav.page == "friends";
+    property <length> stack: Party.active || Party.invites.length > 0 ? calls.preferred-height : 0px;
+    changed stack => { Party.stack = self.stack; }
+    init => { Party.stack = self.stack; }
+    calls := VerticalLayout {
+        x: root.by-list ? 40px : 24px;
+        y: root.height - self.preferred-height - 24px - (Nav.page == "play" ? Party.lift : 0px);
+        width: root.by-list ? Party.list-w : 300px;
         height: self.preferred-height;
         spacing: 10px;
         for inv in Party.invites: InviteCard { invite: inv; }

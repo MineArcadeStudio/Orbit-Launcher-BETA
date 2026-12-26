@@ -1,6 +1,6 @@
-// One instance's page: its planet, name and Play up top, then Content, Worlds, Servers, Screenshots,
+// One instance's page: its icon, name and Play up top, then Content, Worlds, Servers, Screenshots,
 // Logs and Settings. Opened with Nav.open-instance(id); Back returns to Nav.back-page.
-import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, Segmented, TabStrip, Slider, Spinner, SettingRow, Group, EmptyState, Sheet, Scroll } from "theme.slint";
+import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, Segmented, TabStrip, Slider, Spinner, SettingRow, Group, EmptyState, Sheet, Scroll, InstIcon } from "theme.slint";
 import { Nav } from "shell.slint";
 import { ListView } from "std-widgets.slint";
 
@@ -12,7 +12,6 @@ export struct ServerRow { name: string, address: string, sub: string, icon: imag
 export struct ShotItem { name: string, sub: string, thumb: image, ready: bool }
 // tone: 0 plain, 1 warning, 2 error, 3 quiet (debug, launcher lines)
 export struct LogLine { text: string, tone: int }
-export struct PlanetChoice { kind: string, label: string, art: image }
 // tone: 0 info, 1 warning, 2 critical
 export struct ScanRow { file: string, verdict: string, detail: string, tone: int }
 export struct LoaderChoice { version: string, label: string }
@@ -24,9 +23,10 @@ export global InstPage {
     in property <string> name;
     in property <string> version-line;
     in property <string> meta-line;
-    in property <image> planet;
-    in property <string> planet-kind;
-    in property <[PlanetChoice]> planets;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> own-icon;
+    in property <string> letter;
     in property <bool> running;
     in property <bool> launching;
     in property <bool> working; // duplicate / export / delete / rename in flight
@@ -38,7 +38,8 @@ export global InstPage {
     callback stop();
     callback open-folder();
     callback rename(string);
-    callback pick-planet(string);
+    callback pick-icon();
+    callback clear-icon();
     callback duplicate();
     callback export();
     callback delete(bool);
@@ -292,7 +293,7 @@ component ContentTab inherits Rectangle {
             spacing: 10px; height: 38px;
             TextField {
                 min-width: 150px; max-width: 280px; horizontal-stretch: 1;
-                icon: "search"; placeholder: "Search installed content";
+                icon: "search"; placeholder: "Search";
                 text <=> InstPage.content-query;
                 edited(t) => { InstPage.content-search(t); }
             }
@@ -717,7 +718,7 @@ component SettingsTab inherits Rectangle {
 // ---------------- the page ----------------
 
 export component InstancePage inherits Rectangle {
-    in-out property <string> menu: ""; // more | planet
+    in-out property <string> menu: ""; // more | icon
     in-out property <bool> renaming: false;
     in-out property <string> rename-text;
     // a question before something destructive
@@ -787,15 +788,15 @@ export component InstancePage inherits Rectangle {
             height: 100px; spacing: 16px;
             VerticalLayout { alignment: center; RoundButton { icon: "left"; clicked => { InstPage.back(); } } }
             Rectangle {
-                width: 100px;
-                Image { width: 100px; height: 100px; source: InstPage.planet; image-fit: contain; }
+                width: 88px;
+                InstIcon { width: 88px; height: 88px; y: 6px; icon: InstPage.icon; has-icon: InstPage.has-icon; letter: InstPage.letter; }
                 Rectangle {
-                    x: 70px; y: 70px; width: 28px; height: 28px;
-                    opacity: pta.has-hover || root.menu == "planet" ? 1 : 0;
+                    x: 66px; y: 72px; width: 28px; height: 28px;
+                    opacity: pta.has-hover || root.menu == "icon" ? 1 : 0;
                     animate opacity { duration: Theme.quick; }
                     Glass { Icon { name: "edit"; width: 13px; height: 13px; x: 7.5px; y: 7.5px; } }
                 }
-                pta := TouchArea { clicked => { root.menu = root.menu == "planet" ? "" : "planet"; } mouse-cursor: pointer; }
+                pta := TouchArea { clicked => { root.menu = root.menu == "icon" ? "" : "icon"; } mouse-cursor: pointer; }
             }
             VerticalLayout {
                 alignment: center; spacing: 4px; horizontal-stretch: 1;
@@ -904,7 +905,7 @@ export component InstancePage inherits Rectangle {
         mm := VerticalLayout {
             padding: 6px; spacing: 1px;
             MenuItem { text: "Rename"; icon: "edit"; clicked => { root.menu = ""; root.rename-text = InstPage.name; root.renaming = true; } }
-            MenuItem { text: "Change planet"; icon: "globe"; clicked => { root.menu = "planet"; } }
+            MenuItem { text: "Change icon"; icon: "image"; clicked => { root.menu = ""; InstPage.pick-icon(); } }
             MenuItem { text: "Duplicate"; icon: "copy"; enabled: !InstPage.working; clicked => { root.menu = ""; InstPage.duplicate(); } }
             MenuItem { text: "Export as modpack"; icon: "upload"; enabled: !InstPage.working; clicked => { root.menu = ""; InstPage.export(); } }
             MenuItem { text: "Scan mods and packs"; icon: "search"; clicked => { root.menu = ""; InstPage.scan(); } }
@@ -915,24 +916,14 @@ export component InstancePage inherits Rectangle {
             }
         }
     }
-    if root.menu == "planet": Glass {
+    if root.menu == "icon": Glass {
         x: 90px; y: 112px;
-        width: pp.preferred-width; height: pp.preferred-height; border-radius: 24px;
+        width: 220px; height: pp.preferred-height; border-radius: 22px;
         TouchArea { }
         pp := VerticalLayout {
-            padding: 10px; spacing: 6px;
-            Text { text: "Pick a planet"; color: Theme.dim; font-size: 12px; font-weight: 650; }
-            HorizontalLayout {
-                spacing: 4px;
-                for p in InstPage.planets: Rectangle {
-                    width: 84px; height: 92px; border-radius: 16px;
-                    background: p.kind == InstPage.planet-kind ? #ffffff.with-alpha(0.16) : kta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
-                    animate background { duration: Theme.quick; }
-                    Image { x: 14px; y: 6px; width: 56px; height: 56px; source: p.art; image-fit: contain; }
-                    Text { y: 66px; width: 100%; text: p.label; color: p.kind == InstPage.planet-kind ? Theme.text : Theme.dim; font-size: 11.5px; font-weight: 600; horizontal-alignment: center; }
-                    kta := TouchArea { clicked => { root.menu = ""; InstPage.pick-planet(p.kind); } mouse-cursor: pointer; }
-                }
-            }
+            padding: 6px; spacing: 1px;
+            MenuItem { text: "Choose a picture"; icon: "image"; clicked => { root.menu = ""; InstPage.pick-icon(); } }
+            if InstPage.own-icon: MenuItem { text: "Remove picture"; icon: "trash"; clicked => { root.menu = ""; InstPage.clear-icon(); } }
         }
     }
 

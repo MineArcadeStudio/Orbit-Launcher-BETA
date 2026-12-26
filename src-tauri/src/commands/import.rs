@@ -69,7 +69,12 @@ pub async fn import_scan(state: State<'_, AppState>) -> Result<ImportScan> {
 
 /// [`import_scan`] for any host.
 pub async fn import_scan_with(state: &AppState) -> Result<ImportScan> {
-    let result = tokio::task::spawn_blocking(import::scan).await;
+    import_scan_only_with(state, import::ImportSource::LAUNCHERS.to_vec()).await
+}
+
+/// [`import_scan_with`], in these launchers only.
+pub async fn import_scan_only_with(state: &AppState, kinds: Vec<import::ImportSource>) -> Result<ImportScan> {
+    let result = tokio::task::spawn_blocking(move || import::scan_only(&kinds)).await;
     let mut scan = result.map_err(|_| LauncherError::msg("The scan was cancelled."))?;
 
     // Resolve `latest-release` / `latest-snapshot` placeholders against the

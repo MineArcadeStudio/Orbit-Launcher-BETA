@@ -7,6 +7,7 @@
 
 mod gif;
 pub mod party;
+pub mod voice;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use orbit_launcher_lib::core::sealed::CANT_OPEN;
 use orbit_launcher_lib::commands::{party as party_cmd, social};
 use serde_json::{json, Value};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, VecModel};
@@ -61,6 +63,8 @@ struct Msg {
     text: String,
     /// ms since the epoch
     time: i64,
+    /// It came end-to-end encrypted.
+    sealed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -86,6 +90,10 @@ enum Pending {
     Block(String, String),
     Leave(String, String),
     RemoveMember(String, String, String),
+    /// A server's address and whose it is.
+    Join(String, String),
+    /// A safety code on show, to copy.
+    Code(String),
 }
 
 #[derive(Default)]
@@ -102,6 +110,8 @@ struct St {
     incoming: Vec<(String, String)>,
     outgoing: Vec<(String, String)>,
     blocked: Vec<(String, String)>,
+    /// Friends whose messages are end-to-end encrypted.
+    encrypted: Vec<String>,
     chats: HashMap<String, Vec<Msg>>,
     unread: HashMap<String, i32>,
     groups: Vec<GroupData>,
@@ -110,6 +120,8 @@ struct St {
     group_chats: HashMap<String, Vec<Msg>>,
     group_have: HashMap<String, u64>,
     group_read: HashMap<String, u64>,
+    /// Groups whose messages are end-to-end encrypted.
+    group_encrypted: HashSet<String>,
     group_syncing: bool,
     group_again: bool,
     /// "friend" | "group" | ""
@@ -213,7 +225,7 @@ fn on_server(f: &FriendData) -> bool {
 }
 
 fn joinable(f: &FriendData) -> bool {
-    on_server(f) && shown_server(&f.server).is_some()
+    on_server(f) && valid_address(&f.server) && shown_server(&f.server).is_some()
 }
 
 fn status_of(f: &FriendData) -> String {
@@ -265,9 +277,11 @@ enum Join {
     Invite(String),
 }
 
-/// Where Ask to join stands in a chat with a friend.
+/// Where Ask to join stands in a chat with a friend. An invite only counts as the answer to your own ask, so
+/// nobody can send you to a server you never asked about.
 fn join_state(messages: &[Msg]) -> Option<Join> {
-    let last = messages.iter().rev().find(|m| is_join_token(&m.text))?;
+    let mut tokens = messages.iter().rev().filter(|m| is_join_token(&m.text));
+    let last = tokens.next()?;
     if chrono::Utc::now().timestamp_millis() - last.time >= JOIN_OPEN_MS {
         return None;
     }
@@ -276,7 +290,10 @@ fn join_state(messages: &[Msg]) -> Option<Join> {
         return Some(if mine { Join::Waiting } else { Join::Asked });
     }
     match invite_address(&last.text) {
-        Some(address) if !mine => Some(Join::Invite(address)),
+        Some(address) if !mine => tokens
+            .find(|m| is_me(&m.from))
+            .is_some_and(|m| m.text.trim() == ASK && last.time - m.time < JOIN_OPEN_MS)
+            .then_some(Join::Invite(address)),
         _ => None,
     }
 }
@@ -475,6 +492,14 @@ fn apply(ui: &AppWindow, v: &Value) {
         }
     }
 
+    let listed = |key: &str| -> Vec<String> {
+        v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect()
+    };
+    let encrypted = listed("encrypted");
+    // Shown even with pop-ups off: it's how a player would notice a key that isn't their friend's.
+    let names: Vec<(String, String)> = friends.iter().map(|f| (f.uuid.clone(), f.name.clone())).collect();
+    tell_new_keys(ui, listed("newKeys"), &names);
+
     // Messages: newer than what we have.
     let last_message = v.get("lastMessage").and_then(Value::as_u64);
     let restarted = st(|s| last_message.map(|l| l < s.last_message).unwrap_or(false));
@@ -509,7 +534,7 @@ fn apply(ui: &AppWindow, v: &Value) {
         st(|s| {
             s.last_message = id;
             let chat = s.chats.entry(other.clone()).or_default();
-            chat.push(Msg { id, from, text: text.clone(), time });
+            chat.push(Msg { id, from, text: text.clone(), time, sealed: m.get("sealed").and_then(Value::as_bool).unwrap_or(false) });
             if chat.len() > HISTORY {
                 chat.remove(0);
             }
@@ -544,9 +569,23 @@ fn apply(ui: &AppWindow, v: &Value) {
         s.incoming = incoming;
         s.outgoing = outgoing;
         s.blocked = blocked;
+        s.encrypted = encrypted;
         s.loaded = true;
         s.error.clear();
     });
+}
+
+fn tell_new_keys(ui: &AppWindow, players: Vec<String>, friends: &[(String, String)]) {
+    for uuid in players {
+        if is_me(&uuid) {
+            ctx::toast(ui, "info", "Your account is on a new PC", "Your new messages can be read there too. If that wasn't you, change your Microsoft password.");
+            continue;
+        }
+        let in_group = || st(|s| s.groups.iter().flat_map(|g| &g.members).find(|(u, _)| same(u, &uuid)).map(|(_, n)| n.clone()));
+        if let Some(name) = friends.iter().find(|(u, _)| same(u, &uuid)).map(|(_, n)| n.clone()).or_else(in_group) {
+            ctx::toast(ui, "info", &format!("{name} has a new PC"), "Or they set Orbit up again. Your safety code with them changed.");
+        }
+    }
 }
 
 /// Opens a friend's chat on the Friends page.
@@ -570,6 +609,30 @@ fn open_group(ui: &AppWindow, id: &str) {
     mark_group_read(id);
     Nav::get(ui).invoke_show("friends".into());
     redraw();
+    // Someone in it may have updated Orbit (or not) since.
+    let Some(g) = st(|s| s.groups.iter().find(|g| g.id == id).cloned()) else { return };
+    let a = app();
+    app().spawn(async move { group_encrypted(&a.state, &g).await.map(|on| (g.id, on)) }, |_, known| {
+        if let Some((id, on)) = known {
+            set_group_encrypted(&id, on);
+            redraw();
+        }
+    });
+}
+
+async fn group_encrypted(state: &orbit_launcher_lib::state::AppState, g: &GroupData) -> Option<bool> {
+    let members: Vec<String> = g.members.iter().map(|(u, _)| u.clone()).collect();
+    match party_cmd::group_encrypted_with(state, &g.id, &members).await {
+        Ok(on) => Some(on),
+        Err(e) => {
+            log::warn!("groups: couldn't get the keys: {e}");
+            None
+        }
+    }
+}
+
+fn set_group_encrypted(id: &str, on: bool) {
+    st(|s| if on { s.group_encrypted.insert(id.to_string()) } else { s.group_encrypted.remove(id) });
 }
 
 // ---------------------------------------------------------------- groups (on Party Chat's server)
@@ -617,17 +680,26 @@ pub(crate) fn sync_groups(summary: Option<HashMap<String, u64>>, reload: bool) {
                 let after = have.get(&g.id).copied().unwrap_or(0);
                 let newest = g.last.max(stale.iter().any(|id| id == &g.id).then_some(u64::MAX).unwrap_or(0));
                 if newest > after {
-                    let path = format!("/groups/messages?group={}&after={after}", enc(&g.id));
-                    let v = party_cmd::party_api_with(&a.state, &path, None).await.map_err(ctx::err)?;
-                    fetched.push((g.id.clone(), v.get("messages").and_then(Value::as_array).cloned().unwrap_or_default()));
+                    fetched.push((g.id.clone(), party_cmd::group_messages_with(&a.state, &g.id, after).await.map_err(ctx::err)?));
                 }
             }
-            Ok::<_, String>((groups, fetched))
+            // Also gives the server this PC's key, so the others can encrypt for it.
+            let mut encrypted: Vec<(String, bool)> = Vec::new();
+            for g in &groups {
+                if let Some(on) = group_encrypted(&a.state, g).await {
+                    encrypted.push((g.id.clone(), on));
+                }
+            }
+            let new_keys = party_cmd::new_keys_with(&a.state).await;
+            Ok::<_, String>((groups, fetched, encrypted, new_keys))
         },
         move |ui, result| {
             st(|s| s.group_syncing = false);
             match result {
-                Ok((groups, fetched)) => {
+                Ok((groups, fetched, encrypted, new_keys)) => {
+                    for (id, on) in encrypted {
+                        set_group_encrypted(&id, on);
+                    }
                     st(|s| {
                         s.group_chats.retain(|id, _| groups.iter().any(|g| &g.id == id));
                         s.groups = groups;
@@ -637,6 +709,8 @@ pub(crate) fn sync_groups(summary: Option<HashMap<String, u64>>, reload: bool) {
                     for (id, messages) in fetched {
                         take_group_messages(ui, &id, messages, !first);
                     }
+                    let friends: Vec<(String, String)> = st(|s| s.friends.iter().map(|f| (f.uuid.clone(), f.name.clone())).collect());
+                    tell_new_keys(ui, new_keys, &friends);
                 }
                 Err(e) => st(|s| {
                     s.groups_loaded = true;
@@ -675,6 +749,7 @@ fn take_group_messages(ui: &AppWindow, id: &str, messages: Vec<Value>, notify: b
                 from: s_of(m, "from"),
                 text: s_of(m, "text"),
                 time: m.get("at").and_then(Value::as_i64).unwrap_or(0),
+                sealed: m.get("sealed").and_then(Value::as_bool).unwrap_or(false),
             };
             s.group_have.insert(id.to_string(), mid);
             chat.push(msg.clone());
@@ -874,7 +949,9 @@ fn draw_chat(ui: &AppWindow) {
             let Some(f) = st(|s| s.friends.iter().find(|f| f.uuid == id).cloned()) else { return };
             messages = st(|s| s.chats.get(&id).cloned().unwrap_or_default());
             g.set_chat_name(f.name.clone().into());
-            g.set_chat_status(status_of(&f).into());
+            let encrypted = st(|s| s.encrypted.iter().any(|u| same(u, &f.uuid)));
+            g.set_chat_status(format!("{} · {}", status_of(&f), if encrypted { "Encrypted" } else { "Not encrypted" }).into());
+            g.set_chat_encrypted(encrypted);
             g.set_chat_head(head(&f.uuid));
             g.set_chat_online(f.online);
             g.set_chat_max(FRIEND_MAX as i32);
@@ -922,7 +999,9 @@ fn draw_chat(ui: &AppWindow) {
             let others: Vec<&(String, String)> = gr.members.iter().filter(|(u, _)| !is_me(u)).collect();
             g.set_chat_name(gr.name.clone().into());
             let list: Vec<String> = gr.members.iter().map(|(u, n)| if is_me(u) { "You".into() } else { n.clone() }).collect();
-            g.set_chat_status(list.join(", ").into());
+            let encrypted = st(|s| s.group_encrypted.contains(&id));
+            g.set_chat_status(format!("{} · {}", if encrypted { "Encrypted" } else { "Not encrypted" }, list.join(", ")).into());
+            g.set_chat_encrypted(encrypted);
             g.set_chat_head(others.first().map(|(u, _)| head(u)).unwrap_or_default());
             g.set_chat_head_b(others.get(1).map(|(u, _)| head(u)).unwrap_or_default());
             g.set_chat_online(false);
@@ -953,7 +1032,34 @@ fn draw_chat(ui: &AppWindow) {
     let mut rows: Vec<ChatMsg> = Vec::with_capacity(messages.len());
     let mut last_from = String::new();
     let mut last_time = 0i64;
+    // Once a chat is encrypted, a message that didn't come that way says so.
+    let mut sealed_before = false;
+    // Messages from before this PC had Orbit show as one line, not one each.
+    let mut closed = 0;
     for m in &messages {
+        if m.sealed && m.text == CANT_OPEN {
+            closed += 1;
+            sealed_before = true;
+            if closed > 1 {
+                rows.pop();
+            }
+            rows.push(ChatMsg {
+                mine: false,
+                name: Default::default(),
+                text: if closed == 1 { "1 message can't be opened on this PC".into() } else { format!("{closed} messages can't be opened on this PC").into() },
+                time: Default::default(),
+                kind: "note".into(),
+                gif: Image::default(),
+                gif_w: 0.0,
+                gif_h: 0.0,
+                gap: true,
+            });
+            last_from.clear();
+            continue;
+        }
+        closed = 0;
+        let plain = sealed_before && !m.sealed;
+        sealed_before |= m.sealed;
         let mine = is_me(&m.from);
         let note = is_group && m.from.is_empty();
         let gap = m.from != last_from || m.time - last_time > 10 * 60_000;
@@ -968,7 +1074,7 @@ fn draw_chat(ui: &AppWindow) {
             mine,
             name: name.into(),
             text: Default::default(),
-            time: clock(m.time).into(),
+            time: if plain { format!("Not encrypted · {}", clock(m.time)) } else { clock(m.time) }.into(),
             kind: "text".into(),
             gif: Image::default(),
             gif_w: 0.0,
@@ -1020,7 +1126,7 @@ fn draw_chat(ui: &AppWindow) {
     }
     // Messages sent in a run (same person, minutes apart) share one time, on the last of the run.
     for i in 0..rows.len().saturating_sub(1) {
-        if !rows[i + 1].gap && rows[i + 1].kind != "note" {
+        if !rows[i + 1].gap && rows[i + 1].kind != "note" && !rows[i].time.starts_with("Not") {
             rows[i].time = Default::default();
         }
     }
@@ -1097,6 +1203,9 @@ fn load_gifs(ids: Vec<String>) {
     });
 }
 
+/// The most a chat GIF's picture may be.
+const MAX_GIF_BYTES: usize = 8 << 20;
+
 fn fetch_gif_picture(id: &str) {
     let Some(Some(info)) = st(|s| s.gif_known.get(id).cloned()) else { return };
     if st(|s| s.gif_px.contains_key(id) || !s.gif_fetching.insert(id.to_string())) {
@@ -1107,7 +1216,14 @@ fn fetch_gif_picture(id: &str) {
     let id = id.to_string();
     app.spawn(
         async move {
-            let bytes = http.get(&info.still).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+            let mut reply = http.get(&info.still).send().await.ok()?.error_for_status().ok()?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = reply.chunk().await.ok()? {
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() > MAX_GIF_BYTES {
+                    return None;
+                }
+            }
             let img = gif::first_frame(&bytes).or_else(|| image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8()))?;
             let img = if img.width() > 240 {
                 image::imageops::thumbnail(&img, 240, (240 * img.height() / img.width().max(1)).max(1))
@@ -1248,10 +1364,10 @@ fn send_text(ui: &AppWindow, text: String) {
         "group" => {
             let a2 = a.clone();
             let gid = id.clone();
+            let members: Vec<String> = st(|s| s.groups.iter().find(|g| g.id == id).map(|g| g.members.iter().map(|(u, _)| u.clone()).collect()).unwrap_or_default());
             a.spawn(
                 async move {
-                    let path = format!("/groups/send?group={}", enc(&gid));
-                    party_cmd::party_api_with(&a2.state, &path, Some(json!({ "text": text }))).await.map_err(ctx::err)?;
+                    party_cmd::group_send_with(&a2.state, &gid, &members, text).await.map_err(ctx::err)?;
                     Ok::<(), String>(())
                 },
                 move |ui, result| {
@@ -1262,8 +1378,11 @@ fn send_text(ui: &AppWindow, text: String) {
                     // Fetch it now so it shows at once.
                     let mut summary = party::group_summary();
                     let have = st(|s| s.group_have.get(&id).copied().unwrap_or(0));
-                    summary.insert(id.clone(), have + 1);
-                    sync_groups(Some(summary), false);
+                    if result.is_ok() {
+                        summary.insert(id.clone(), have + 1);
+                    }
+                    // Not sent: who's in it, or what their Orbit can read, may have changed.
+                    sync_groups(Some(summary), result.is_err());
                 },
             );
         }
@@ -1308,7 +1427,7 @@ fn join_friend(ui: &AppWindow, uuid: &str) {
     }
     let messages = st(|s| s.chats.get(uuid).cloned().unwrap_or_default());
     match join_state(&messages) {
-        Some(Join::Invite(address)) => play_on(ui, address, format!("{}'s server", f.name)),
+        Some(Join::Invite(address)) => confirm_join(ui, address, &f.name),
         Some(Join::Waiting) => {
             ctx::toast(ui, "info", &format!("Waiting for {}", f.name), "They'll see your ask in their chat.");
         }
@@ -1319,10 +1438,28 @@ fn join_friend(ui: &AppWindow, uuid: &str) {
     }
 }
 
+/// Shows where a friend's invite leads before connecting: any server you join sees your IP address.
+fn confirm_join(ui: &AppWindow, address: String, name: &str) {
+    let body = format!("This connects you to {address}. Like any server you join, it will see your IP address.");
+    confirm(ui, Pending::Join(address, name.to_string()), &format!("Join {name}'s server?"), &body, "Join");
+}
+
 fn ask_join(f: &FriendData) {
     let a = app();
     let uuid = f.uuid.clone();
     act(async move { social::social_message_with(&a.state, &uuid, ASK.into()).await }, Some(format!("Asked {} to join", f.name)), |_, _| {});
+}
+
+fn show_code(ui: &AppWindow, code: Result<Option<String>, String>, name: &str, how: &str) {
+    match code {
+        Ok(Some(code)) => confirm(ui, Pending::Code(code.clone()), &format!("Safety code with {name}"), &format!("{code}\n\n{how}"), "Copy code"),
+        Ok(None) => {
+            ctx::toast(ui, "info", "This chat isn't encrypted yet", "");
+        }
+        Err(e) => {
+            ctx::toast(ui, "error", &e, "");
+        }
+    }
 }
 
 fn chat_action(ui: &AppWindow, what: &str) {
@@ -1367,11 +1504,18 @@ fn chat_action(ui: &AppWindow, what: &str) {
             "join-invite" => {
                 let messages = st(|s| s.chats.get(&f.uuid).cloned().unwrap_or_default());
                 match join_state(&messages) {
-                    Some(Join::Invite(address)) => play_on(ui, address, format!("{}'s server", f.name)),
+                    Some(Join::Invite(address)) => confirm_join(ui, address, &f.name),
                     _ => {
                         ctx::toast(ui, "info", "That invite ran out", "Ask again.");
                     }
                 }
+            }
+            "code" => {
+                let (a, name, uuid) = (app(), f.name.clone(), f.uuid.clone());
+                app().spawn(async move { social::social_safety_code_with(&a.state, &uuid).await.map_err(ctx::err) }, move |ui, code| {
+                    let how = format!("Ask {name} for theirs in a call. The same code on both sides means only the two of you can read this chat.");
+                    show_code(ui, code, &name, &how);
+                });
             }
             "remove" => confirm(ui, Pending::Remove(f.uuid.clone(), f.name.clone()), &format!("Remove {}?", f.name), "You can add each other again later.", "Remove"),
             "block" => confirm(
@@ -1388,6 +1532,12 @@ fn chat_action(ui: &AppWindow, what: &str) {
     let Some(gr) = st(|s| s.groups.iter().find(|g| g.id == id).cloned()) else { return };
     match what {
         "call" => party::call_group(ui, &gr.id, &gr.name),
+        "code" => {
+            let (a, name) = (app(), gr.name.clone());
+            app().spawn(async move { party_cmd::group_code_with(&a.state, &gr.id).await.map_err(ctx::err) }, move |ui, code| {
+                show_code(ui, code, &name, "Compare it in a call. The same code for everyone means only the people in this group can read it.");
+            });
+        }
         "add-people" => {
             if gr.members.len() >= MAX_GROUP {
                 ctx::toast(ui, "info", "This group is full", &format!("Groups are up to {MAX_GROUP} people."));
@@ -1483,6 +1633,14 @@ fn do_confirm(ui: &AppWindow) {
                     }
                 });
             });
+        }
+        Pending::Code(code) => {
+            g.set_sheet("".into());
+            crate::instance_page::copy_text(ui, &code, "Safety code copied");
+        }
+        Pending::Join(address, name) => {
+            g.set_sheet("".into());
+            play_on(ui, address, format!("{name}'s server"));
         }
         Pending::RemoveMember(gid, uuid, name) => {
             group_act(format!("/groups/remove?group={}&uuid={}", enc(&gid), enc(&uuid)), Some(format!("Removed {name}")), |_, _| {});
@@ -1753,4 +1911,32 @@ fn draw_picks(ui: &AppWindow) {
         .collect();
     let g = Social::get(ui);
     set_model(&g.get_picks(), picks, |m| g.set_picks(m));
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    fn said(from: &str, text: &str, minutes_ago: i64) -> Msg {
+        Msg { id: 0, from: from.into(), text: text.into(), time: chrono::Utc::now().timestamp_millis() - minutes_ago * 60_000, sealed: false }
+    }
+
+    fn invited(messages: &[Msg]) -> Option<String> {
+        match join_state(messages) {
+            Some(Join::Invite(address)) => Some(address),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn invites_only_answer_your_own_ask() {
+        st(|s| s.me = Some("me".into()));
+        let invite = "[join-invite:play.example.net]";
+        assert_eq!(invited(&[said("me", ASK, 3), said("them", invite, 1)]).as_deref(), Some("play.example.net"));
+        assert_eq!(invited(&[said("me", ASK, 3), said("them", "sure", 2), said("them", invite, 1)]).as_deref(), Some("play.example.net"));
+        assert_eq!(invited(&[said("them", invite, 1)]), None, "never asked");
+        assert_eq!(invited(&[said("me", "hi", 2), said("them", invite, 1)]), None, "an ordinary message isn't an ask");
+        assert_eq!(invited(&[said("me", ASK, 30), said("them", invite, 1)]), None, "asked long ago");
+        assert_eq!(invited(&[said("me", ASK, 9), said("me", DECLINE, 5), said("them", invite, 1)]), None);
+    }
 }

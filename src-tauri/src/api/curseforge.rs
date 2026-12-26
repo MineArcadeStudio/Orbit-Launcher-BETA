@@ -758,6 +758,20 @@ fn cf_file_to_version(f: &CfFile, project_id: &str) -> modrinth::Version {
 /// The file CDN has started requiring the API key (announced July 2026);
 /// sending it everywhere on those hosts is harmless where enforcement isn't
 /// live yet and future-proof where it is.
+/// A CurseForge file must come from CurseForge's own servers and with a checksum, so a changed answer can't slip
+/// another download in.
+pub fn check_file(title: &str, url: &str, sha1: Option<&str>) -> Result<()> {
+    let ours = ::url::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".forgecdn.net")) && u.port().is_none());
+    if !ours {
+        return Err(LauncherError::msg(format!("{title} isn't served from CurseForge, so it wasn't downloaded.")));
+    }
+    if sha1.map_or(true, |hash| hash.len() != 40) {
+        return Err(LauncherError::msg(format!("CurseForge gave no checksum for {title}, so it wasn't downloaded.")));
+    }
+    Ok(())
+}
+
 pub fn download_headers(url: &str) -> Vec<(String, String)> {
     if let Ok(parsed) = ::url::Url::parse(url) {
         let host = parsed.host_str().unwrap_or("");
@@ -854,5 +868,16 @@ mod tests {
         assert_eq!(headers[0].0, "x-api-key");
 
         assert!(download_headers("https://cdn.modrinth.com/data/x.jar").is_empty());
+    }
+
+    #[test]
+    fn files_need_curseforges_servers_and_a_checksum() {
+        let sha1 = "a".repeat(40);
+        assert!(check_file("x", "https://edge.forgecdn.net/files/1/2/x.jar", Some(&sha1)).is_ok());
+        assert!(check_file("x", "https://mediafilez.forgecdn.net/files/1/2/x.jar", Some(&sha1)).is_ok());
+        assert!(check_file("x", "https://edge.forgecdn.net/files/1/2/x.jar", None).is_err());
+        assert!(check_file("x", "http://edge.forgecdn.net/files/1/2/x.jar", Some(&sha1)).is_err());
+        assert!(check_file("x", "https://forgecdn.net.evil.example/x.jar", Some(&sha1)).is_err());
+        assert!(check_file("x", "https://evilforgecdn.net/x.jar", Some(&sha1)).is_err());
     }
 }

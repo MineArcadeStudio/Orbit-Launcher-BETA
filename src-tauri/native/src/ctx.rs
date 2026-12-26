@@ -151,7 +151,10 @@ pub fn ago(rfc3339: &str) -> String {
         60..=3599 => format!("{} min ago", secs / 60),
         3600..=86399 => format!("{} h ago", secs / 3600),
         86400..=172799 => "yesterday".into(),
-        _ => format!("{} days ago", secs / 86400),
+        172800..=5183999 => format!("{} days ago", secs / 86400),
+        5184000..=31535999 => format!("{} months ago", secs / 2592000),
+        31536000..=63071999 => "1 year ago".into(),
+        _ => format!("{} years ago", secs / 31536000),
     }
 }
 

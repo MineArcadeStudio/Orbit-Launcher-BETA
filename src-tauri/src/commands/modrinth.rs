@@ -276,6 +276,8 @@ async fn install_resolved(
             // A Modrinth file comes from Modrinth's own CDN and is checked against the SHA-512 Modrinth lists for
             // it, so a changed API answer or URL can't slip another download in.
             check_modrinth_file(file)?;
+        } else {
+            crate::api::curseforge::check_file(&file.title, &file.url, file.sha1.as_deref())?;
         }
         if let Some(sha512) = &file.sha512 {
             spec = spec.with_sha512(sha512.clone());
@@ -586,6 +588,7 @@ pub async fn modrinth_install_modpack_with(
         let file = client.primary_file(&version).await?;
         let pack_path = pack_cache_path(&state.paths.cache_dir(), &version.id, "zip");
 
+        crate::api::curseforge::check_file(&file.title, &file.url, file.sha1.as_deref())?;
         let mut spec = DownloadSpec::new(file.url.clone(), &pack_path)
             .with_size(file.size)
             .with_label("modpack");
@@ -627,13 +630,12 @@ pub async fn modrinth_install_modpack_with(
     // Download the .mrpack into the cache first.
     let pack_path = pack_cache_path(&state.paths.cache_dir(), &version.id, "mrpack");
 
+    check_modrinth_file(&file)?;
     let mut spec = DownloadSpec::new(file.url.clone(), &pack_path)
         .with_size(file.size)
         .with_label("modpack");
-    // Only verify when a checksum is actually published — an empty digest would
-    // never match and would throw away the pack we just downloaded.
-    if let Some(sha1) = file.sha1.clone().filter(|s| !s.is_empty()) {
-        spec = spec.with_sha1(sha1);
+    if let Some(sha512) = &file.sha512 {
+        spec = spec.with_sha512(sha512.clone());
     }
 
     download_many(

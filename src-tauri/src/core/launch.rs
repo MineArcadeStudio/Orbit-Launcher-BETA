@@ -697,22 +697,10 @@ fn pump_output<R>(
             let raw = text.trim_end_matches(|c: char| c == '\r' || c == '\n');
             // Mojang's logging config prints XML events; turn them back into lines.
             let Some(line) = parser.feed(raw) else { continue };
-            let mut redacted = line.clone();
+            // Tokens never reach the log file or the log view, also when a mod or an old version prints them.
+            let redacted = crate::core::report::redact(&line, None);
             {
                 let mut file = log_handle.lock().await;
-                if redacted.contains("access_token") || redacted.contains("auth_access_token") {
-                    // best-effort mask common token patterns
-                    if let Some(pos) = redacted.find("token:") {
-                        let end = redacted[pos + 6..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'').map(|p| pos + 6 + p).unwrap_or(redacted.len());
-                        redacted.replace_range(pos + 6..end, "****");
-                    }
-                    if let Some(pos) = redacted.find("access_token") {
-                        let mut start = pos + "access_token".len();
-                        if redacted[start..].starts_with('=') { start += 1; }
-                        let end = redacted[start..].find(|c: char| c.is_whitespace() || c == '"' || c == '\'').map(|p| start + p).unwrap_or(redacted.len());
-                        if end > start { redacted.replace_range(start..end, "****"); }
-                    }
-                }
                 let _ = file.write_all(redacted.as_bytes()).await;
                 let _ = file.write_all(b"\n").await;
                 let _ = file.flush().await;

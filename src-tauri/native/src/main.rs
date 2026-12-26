@@ -4,15 +4,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
-mod art;
 mod create;
 mod ctx;
 mod discover;
+#[cfg(windows)]
+mod drag;
 mod friends;
 mod gpu;
 mod instance_page;
+mod intro;
+mod launchers;
 mod lobby;
 mod news;
+mod pictures;
 mod settings;
 mod wardrobe;
 
@@ -59,11 +63,21 @@ fn start_logging(root: &std::path::Path) {
     }
     let dir = root.join("logs");
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("native.log")) {
+    let path = dir.join("native.log");
+    // Keep the last one too, and start fresh once it gets big.
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 2_000_000) {
+        let _ = std::fs::rename(&path, dir.join("native-old.log"));
+    }
+    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         if log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
     }
+    // A crash leaves its reason in the log (Get logs picks it up); the app has no console to print to.
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        log::error!("crashed on thread {}: {info}\n{}", thread.name().unwrap_or("?"), std::backtrace::Backtrace::force_capture());
+    }));
 }
 
 fn main() {
@@ -75,7 +89,18 @@ fn main() {
     // the graphics the player chose (before the window, so the drivers see it)
     gpu::apply_saved(&paths.root);
 
-    let ui = AppWindow::new().expect("window");
+    let ui = match AppWindow::new() {
+        Ok(ui) => ui,
+        Err(error) => {
+            log::error!("the window couldn't be opened: {error}");
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Orbit Launcher")
+                .set_description(format!("Orbit Launcher couldn't open its window.\n\n{error}\n\nUpdating your graphics driver usually fixes this."))
+                .show();
+            std::process::exit(1);
+        }
+    };
     gpu::log_renderer(&ui);
     ui.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
     // Debug builds: ORBIT_NATIVE_WINDOW_POS=x,y opens the window there (testing on another screen).
@@ -88,6 +113,10 @@ fn main() {
     // Backend events come back on the UI thread and go to every area that listens.
     let emit_weak = weak.clone();
     let emit: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync> = Arc::new(move |event, payload| {
+        // Friends' voices go straight to the speakers, not through the window's thread.
+        if event == "party-voice" {
+            return friends::party::hear(&payload);
+        }
         let event = event.to_string();
         let _ = emit_weak.upgrade_in_event_loop(move |ui| ctx::fire_event(&ui, &event, &payload));
     });
@@ -99,7 +128,11 @@ fn main() {
             Ok(host) => host,
             Err(error) => {
                 log::error!("failed to start: {error}");
-                eprintln!("Orbit Launcher failed to start: {error}");
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("Orbit Launcher")
+                    .set_description(format!("Orbit Launcher couldn't start.\n\n{error}"))
+                    .show();
                 std::process::exit(1);
             }
         }
@@ -156,6 +189,7 @@ fn main() {
     account::init(&app, &ui);
     friends::init(&app, &ui);
     settings::init(&app, &ui);
+    intro::init(&app, &ui);
     discover::init(&app, &ui);
     instance_page::init(&app, &ui);
     create::init(&app, &ui);
@@ -166,7 +200,6 @@ fn main() {
     {
         let weak = weak.clone();
         shell.on_drag(move || {
-            use slint::winit_030::WinitWindowAccessor;
             // Automated screenshot runs set this so a synthetic click can never start a real,
             // cursor-following window drag.
             if std::env::var_os("ORBIT_NATIVE_NO_DRAG").is_some() {
@@ -174,9 +207,13 @@ fn main() {
                 return;
             }
             if let Some(ui) = weak.upgrade() {
-                ui.window().with_winit_window(|w| {
-                    let _ = w.drag_window();
-                });
+                #[cfg(windows)]
+                drag::start(ui.window(), "");
+                #[cfg(not(windows))]
+                {
+                    use slint::winit_030::WinitWindowAccessor;
+                    ui.window().with_winit_window(|w| _ = w.drag_window());
+                }
             }
         });
     }
@@ -206,22 +243,24 @@ fn main() {
                 log::info!("window edge resize requested: {dir} (ignored in test mode)");
                 return;
             }
-            use slint::winit_030::winit::window::ResizeDirection as D;
-            use slint::winit_030::WinitWindowAccessor;
-            let d = match dir.as_str() {
-                "n" => D::North,
-                "s" => D::South,
-                "e" => D::East,
-                "w" => D::West,
-                "ne" => D::NorthEast,
-                "nw" => D::NorthWest,
-                "se" => D::SouthEast,
-                _ => D::SouthWest,
-            };
-            if let Some(ui) = weak.upgrade() {
-                ui.window().with_winit_window(|w| {
-                    let _ = w.drag_resize_window(d);
-                });
+            let Some(ui) = weak.upgrade() else { return };
+            #[cfg(windows)]
+            drag::start(ui.window(), &dir);
+            #[cfg(not(windows))]
+            {
+                use slint::winit_030::winit::window::ResizeDirection as D;
+                use slint::winit_030::WinitWindowAccessor;
+                let d = match dir.as_str() {
+                    "n" => D::North,
+                    "s" => D::South,
+                    "e" => D::East,
+                    "w" => D::West,
+                    "ne" => D::NorthEast,
+                    "nw" => D::NorthWest,
+                    "se" => D::SouthEast,
+                    _ => D::SouthWest,
+                };
+                ui.window().with_winit_window(|w| _ = w.drag_resize_window(d));
             }
         });
     }
@@ -365,31 +404,28 @@ fn main() {
         });
         std::mem::forget(timer);
     }
-    // Scale the whole interface up on big windows and big screens. The layout is designed for
-    // 1280x800 (in the monitor's own DPI); past that everything zooms together, up to 160%, in 5%
-    // steps, by giving the window a larger scale factor.
+    // The interface is zoomed as the window is resized (fit_zoom, from the window's own events). This looks
+    // after what they miss: another screen's DPI without a new size, or a size that arrived out of order.
     {
         let weak = weak.clone();
         let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(120), move || {
+        let mut off = 0;
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
+            use slint::platform::WindowEvent;
             use slint::winit_030::WinitWindowAccessor;
             let Some(ui) = weak.upgrade() else { return };
-            let Some((pw, ph, dpi)) = ui.window().with_winit_window(|w| {
-                let s = w.inner_size();
-                (s.width as f32, s.height as f32, w.scale_factor() as f32)
-            }) else {
-                return;
-            };
-            if pw < 2.0 || ph < 2.0 || dpi <= 0.0 {
+            let Some(size) = ui.window().with_winit_window(|w| w.inner_size()) else { return };
+            if size.width < 2 || size.height < 2 {
                 return; // minimized
             }
-            let zoom = ((pw / dpi / 1280.0).min(ph / dpi / 800.0)).clamp(1.0, 1.6);
-            let zoom = (zoom * 20.0).round() / 20.0;
-            let want = dpi * zoom;
-            if (ui.window().scale_factor() - want).abs() > 0.001 {
-                use slint::platform::WindowEvent;
-                ui.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: want });
-                ui.window().dispatch_event(WindowEvent::Resized { size: slint::LogicalSize::new(pw / want, ph / want) });
+            let zoomed = fit_zoom(ui.window(), size.width, size.height);
+            let scale = ui.window().scale_factor();
+            let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
+            let wrong = zoomed || (ui.get_now_w() - w).abs() > 1.5 || (ui.get_now_h() - h).abs() > 1.5;
+            off = if wrong { off + 1 } else { 0 };
+            // Twice in a row: not just a resize that's still going on.
+            if zoomed || off >= 2 {
+                ui.window().dispatch_event(WindowEvent::Resized { size: slint::LogicalSize::new(w, h) });
             }
         });
         std::mem::forget(timer);
@@ -422,6 +458,24 @@ fn main() {
 
     ui.run().expect("event loop");
     log::info!("closed");
+}
+
+/// Scales the whole interface up on big windows and big screens. The layout is designed for 1280x800 (in the
+/// monitor's own DPI); past that everything zooms together, up to 160%, in 5% steps, by giving the window a larger
+/// scale factor. Runs just before Slint takes in the new size, so the two always belong together. Says if it changed.
+pub fn fit_zoom(window: &slint::Window, width: u32, height: u32) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    let dpi = window.with_winit_window(|w| w.scale_factor() as f32).unwrap_or(0.0);
+    if width < 2 || height < 2 || dpi <= 0.0 {
+        return false; // minimized
+    }
+    let zoom = (width as f32 / dpi / 1280.0).min(height as f32 / dpi / 800.0).clamp(1.0, 1.6);
+    let want = dpi * (zoom * 20.0).round() / 20.0;
+    if (window.scale_factor() - want).abs() <= 0.001 {
+        return false;
+    }
+    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: want });
+    true
 }
 
 thread_local! {

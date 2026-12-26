@@ -1,4 +1,4 @@
-//! One instance's page: its planet, name and Play up top, and the Content, Worlds, Servers,
+//! One instance's page: its icon, name and Play up top, and the Content, Worlds, Servers,
 //! Screenshots, Logs and Settings tabs. Opened with `Nav.open-instance(id)`.
 //!
 //! Each tab loads the first time it's shown and again from its refresh button. Results that
@@ -6,7 +6,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -18,10 +17,10 @@ use orbit_launcher_lib::core::screenshots::Screenshot;
 use orbit_launcher_lib::core::servers::ServerEntry;
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::art;
-use crate::ctx::{self, ago, loader_label, size_label, App, Pixels};
+use crate::pictures::{self, Source};
+use crate::ctx::{self, ago, loader_label, size_label, App};
 use crate::{
-    lobby, AppWindow, BackupRow, ContentRow, InstPage, LoaderChoice, LogLine, Lobby, Nav, PlanetChoice, ScanRow, ServerRow, ShotItem,
+    lobby, AppWindow, BackupRow, ContentRow, InstPage, LoaderChoice, LogLine, Lobby, Nav, ScanRow, ServerRow, ShotItem,
     WorldRow,
 };
 
@@ -60,51 +59,6 @@ pub fn clear_target() {
 }
 
 // ---------------------------------------------------------------------------
-// Planets the player picked, in native-ui.json under "planets"
-
-fn prefs_path(app: &App) -> PathBuf {
-    app.state.paths.root.join("native-ui.json")
-}
-
-fn read_prefs(app: &App) -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(prefs_path(app))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
-}
-
-fn edit_planets(app: &App, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
-    let mut prefs = read_prefs(app);
-    let mut planets = prefs.get("planets").and_then(|p| p.as_object().cloned()).unwrap_or_default();
-    f(&mut planets);
-    prefs.insert("planets".into(), serde_json::Value::Object(planets));
-    let _ = std::fs::write(prefs_path(app), serde_json::Value::Object(prefs).to_string());
-}
-
-/// The planet kind the player picked for an instance, if they did.
-pub fn planet_kind_of(app: &App, id: &str) -> Option<String> {
-    read_prefs(app).get("planets").and_then(|p| p.get(id)).and_then(|k| k.as_str()).map(String::from)
-}
-
-fn planet_for(app: &App, instance: &Instance) -> String {
-    planet_kind_of(app, &instance.id)
-        .or_else(|| instance.tags.iter().find_map(|t| t.strip_prefix("planet:").map(String::from)))
-        .filter(|k| art::PLANET_KINDS.contains(&k.as_str()))
-        .unwrap_or_else(|| if instance.tags.iter().any(|t| t == "orbit-client") { "gas".into() } else { art::planet_kind_for(&instance.id).into() })
-}
-
-fn planet_label(kind: &str) -> &'static str {
-    match kind {
-        "gas" => "Gas giant",
-        "ice" => "Ice world",
-        "lava" => "Lava world",
-        "ocean" => "Ocean world",
-        "crystal" => "Crystal world",
-        _ => "Planet",
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Page state (UI thread only)
 
@@ -150,7 +104,6 @@ struct Models {
     shots: Rc<VecModel<ShotItem>>,
     log: Rc<VecModel<LogLine>>,
     scan: Rc<VecModel<ScanRow>>,
-    planets: Rc<VecModel<PlanetChoice>>,
     loaders: Rc<VecModel<LoaderChoice>>,
 }
 
@@ -235,7 +188,7 @@ fn open(app: &Arc<App>, ui: &AppWindow) {
     match app.block(inst::instance_get_with(&app.state, id.clone())) {
         Ok(instance) => {
             page(|pg| pg.instance = Some(instance.clone()));
-            draw_header(app, ui, &instance, !same);
+            draw_header(ui, &instance);
             if !same {
                 fill_settings(ui, &instance);
                 show_console(ui);
@@ -260,7 +213,7 @@ impl<T: Clone + 'static> ClearModel for Rc<VecModel<T>> {
     }
 }
 
-fn draw_header(app: &Arc<App>, ui: &AppWindow, instance: &Instance, art_too: bool) {
+fn draw_header(ui: &AppWindow, instance: &Instance) {
     let p = InstPage::get(ui);
     p.set_name(instance.name.clone().into());
     let mut line = format!("{} {}", loader_label(instance.loader.as_str()), instance.game_version);
@@ -279,40 +232,67 @@ fn draw_header(app: &Arc<App>, ui: &AppWindow, instance: &Instance, art_too: boo
         (secs, Some(when)) => format!("{} played · last played {when}", duration_label(secs)),
     };
     p.set_meta_line(meta.into());
-    let kind = planet_for(app, instance);
-    p.set_planet_kind(kind.clone().into());
-    if art_too {
-        draw_planets(app, &instance.id, &kind);
+    draw_icon(ui, instance);
+}
+
+/// The instance's own icon, or its letter.
+fn draw_icon(ui: &AppWindow, instance: &Instance) {
+    let p = InstPage::get(ui);
+    let icon = pictures::get(&instance.id).icon;
+    p.set_has_icon(icon.is_some());
+    p.set_icon(icon.unwrap_or_default());
+    p.set_own_icon(instance.icon.is_some());
+    p.set_letter(Source { icon: instance.icon.clone(), ..Default::default() }.letter(&instance.name).into());
+}
+
+/// An instance's pictures arrived or changed: redraw the header if its page is open.
+pub fn picture_changed(ui: &AppWindow, id: &str) {
+    if let Some(i) = page(|pg| pg.instance.clone()).filter(|i| i.id == id) {
+        draw_icon(ui, &i);
     }
 }
 
-/// The big planet and the five to pick from, drawn off the UI thread.
-fn draw_planets(app: &Arc<App>, id: &str, kind: &str) {
-    let (_, gen) = current();
-    let id = id.to_string();
-    let kind = kind.to_string();
+fn save_icon(app: &Arc<App>, ui: &AppWindow, pick: bool) {
+    let (id, gen) = current();
+    let dialog = if pick {
+        let Some(d) = with_parent(ui, rfd::AsyncFileDialog::new().set_title("Choose a picture").add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif"])) else { return };
+        Some(d)
+    } else {
+        None
+    };
+    let app2 = app.clone();
     app.spawn(
         async move {
-            tokio::task::spawn_blocking(move || {
-                let big = ctx::pixels(&art::planet(&id, &kind, 200));
-                let all: Vec<(String, Pixels)> = art::PLANET_KINDS.iter().map(|k| (k.to_string(), ctx::pixels(&art::planet(&id, k, 112)))).collect();
-                (big, all)
-            })
-            .await
-            .ok()
+            let icon = match dialog {
+                Some(d) => {
+                    let path = d.pick_file().await?.path().to_path_buf();
+                    let readable = tokio::fs::read(&path).await.is_ok_and(|b| image::load_from_memory(&b).is_ok());
+                    if !readable {
+                        return Some(Err("Orbit couldn't read that file as a picture.".to_string()));
+                    }
+                    Some(path.to_string_lossy().to_string())
+                }
+                None => None,
+            };
+            let mut instance = match inst::instance_get_with(&app2.state, id).await {
+                Ok(i) => i,
+                Err(e) => return Some(Err(ctx::err(e))),
+            };
+            instance.icon = icon;
+            Some(inst::instance_update_with(&app2.state, instance).await.map_err(ctx::err))
         },
-        move |ui, result| {
-            let Some((big, all)) = result else { return };
-            if !still(gen) {
-                return;
+        move |ui, r| match r {
+            None => {}
+            Some(Ok(updated)) => {
+                if still(gen) {
+                    draw_icon(ui, &updated);
+                    page(|pg| pg.instance = Some(updated));
+                }
+                lobby::refresh();
             }
-            let p = InstPage::get(ui);
-            p.set_planet(Image::from_rgba8(big));
-            models().planets.set_vec(
-                all.into_iter()
-                    .map(|(k, px)| PlanetChoice { label: planet_label(&k).into(), kind: k.into(), art: Image::from_rgba8(px) })
-                    .collect::<Vec<_>>(),
-            );
+            Some(Err(e)) => {
+                ctx::toast(ui, "error", "Couldn't change the icon", &e);
+            }
         },
     );
 }
@@ -1221,8 +1201,13 @@ fn copy_log(ui: &AppWindow) {
     if n == 0 {
         return;
     }
-    if clipboard::set(&text) {
-        ctx::toast(ui, "success", &format!("Copied {}", plural(n, "line", "lines")), "");
+    copy_text(ui, &text, &format!("Copied {}", plural(n, "line", "lines")));
+}
+
+/// Puts text on the clipboard and says so.
+pub fn copy_text(ui: &AppWindow, text: &str, done: &str) {
+    if clipboard::set(text) {
+        ctx::toast(ui, "success", done, "");
     } else {
         ctx::toast(ui, "error", "Couldn't copy to the clipboard", "Another program may be using it. Try again.");
     }
@@ -1552,7 +1537,6 @@ fn install_loader(app: &Arc<App>, ui: &AppWindow) {
     app.spawn(
         async move { inst::instance_install_loader_with(&app2.host, &app2.state, id, Some(version), Some(force)).await.map_err(ctx::err) },
         {
-            let app = app.clone();
             move |ui, r| {
                 let p = InstPage::get(ui);
                 p.set_loader_installing(false);
@@ -1569,7 +1553,7 @@ fn install_loader(app: &Arc<App>, ui: &AppWindow) {
                                 pg.instance.clone()
                             });
                             if let Some(i) = instance {
-                                draw_header(&app, ui, &i, false);
+                                draw_header(ui, &i);
                                 p.set_loader_installed(i.loader_version.clone().unwrap_or_default().into());
                                 let list: Vec<(String, bool)> = models().loaders.iter().map(|c| (c.version.to_string(), c.label.contains("stable"))).collect();
                                 draw_loader_choices(ui, &list, i.loader_version.as_deref());
@@ -1607,12 +1591,6 @@ fn rename(app: &Arc<App>, ui: &AppWindow, name: String) {
                 Ok(updated) => {
                     if updated.id != old {
                         // The folder followed the name: the instance has a new id.
-                        if let Some(kind) = planet_kind_of(&app, &old) {
-                            edit_planets(&app, |m| {
-                                m.remove(&old);
-                                m.insert(updated.id.clone(), kind.into());
-                            });
-                        }
                         CONSOLE.with(|c| {
                             let mut c = c.borrow_mut();
                             if let Some(q) = c.remove(&old) {
@@ -1634,7 +1612,7 @@ fn rename(app: &Arc<App>, ui: &AppWindow, name: String) {
                                 i.name = updated.name.clone();
                             }
                         });
-                        draw_header(&app, ui, &updated, false);
+                        draw_header(ui, &updated);
                     }
                     lobby::refresh();
                     ctx::toast(ui, "success", &format!("Renamed to {}", updated.name), "");
@@ -1656,17 +1634,11 @@ fn duplicate(app: &Arc<App>, ui: &AppWindow) {
     p.set_working(true);
     ctx::progress(ui, "Duplicating instance", -1.0);
     let app2 = app.clone();
-    let (app3, id3) = (app.clone(), id.clone());
     app.spawn(async move { inst::instance_duplicate_with(&app2.state, id, None).await.map_err(ctx::err) }, move |ui, r| {
         InstPage::get(ui).set_working(false);
         ctx::progress(ui, "", -1.0);
         match r {
             Ok(copy) => {
-                if let Some(kind) = planet_kind_of(&app3, &id3) {
-                    edit_planets(&app3, |m| {
-                        m.insert(copy.id.clone(), kind.into());
-                    });
-                }
                 ctx::toast(ui, "success", &format!("Duplicated as {}", copy.name), "You're looking at the copy now.");
                 lobby::refresh();
                 Nav::get(ui).invoke_open_instance(copy.id.into());
@@ -1735,9 +1707,6 @@ fn delete_instance(app: &Arc<App>, ui: &AppWindow, files: bool) {
             InstPage::get(ui).set_working(false);
             match r {
                 Ok(()) => {
-                    edit_planets(&app, |m| {
-                        m.remove(&id);
-                    });
                     CONSOLE.with(|c| c.borrow_mut().remove(&id));
                     page(|pg| {
                         pg.gen += 1;
@@ -1776,7 +1745,6 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         shots: Rc::new(VecModel::default()),
         log: Rc::new(VecModel::default()),
         scan: Rc::new(VecModel::default()),
-        planets: Rc::new(VecModel::default()),
         loaders: Rc::new(VecModel::default()),
     });
     let p = InstPage::get(ui);
@@ -1787,7 +1755,6 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     p.set_shots(ModelRc::from(m.shots.clone()));
     p.set_log(ModelRc::from(m.log.clone()));
     p.set_scan_rows(ModelRc::from(m.scan.clone()));
-    p.set_planets(ModelRc::from(m.planets.clone()));
     p.set_loader_versions(ModelRc::from(m.loaders.clone()));
     MODELS.with(|x| *x.borrow_mut() = Some(m));
 
@@ -1821,7 +1788,7 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
                             i.last_played = instance.last_played.clone();
                         }
                     });
-                    draw_header(&app, ui, &instance, false);
+                    draw_header(ui, &instance);
                 }
                 let (worlds, servers, shots) = page(|pg| (pg.loaded[TAB_WORLDS as usize], pg.loaded[TAB_SERVERS as usize] && pg.saved == pg.draft, pg.loaded[TAB_SHOTS as usize]));
                 if worlds {
@@ -1891,15 +1858,8 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         }
     });
     on!(on_rename, |app, ui, name| rename(&app, ui, name.to_string()));
-    on!(on_pick_planet, |app, ui, kind| {
-        let (id, _) = current();
-        edit_planets(&app, |m| {
-            m.insert(id.clone(), kind.to_string().into());
-        });
-        InstPage::get(ui).set_planet_kind(kind.clone());
-        draw_planets(&app, &id, &kind);
-        lobby::refresh();
-    });
+    on!(on_pick_icon, |app, ui| save_icon(&app, ui, true));
+    on!(on_clear_icon, |app, ui| save_icon(&app, ui, false));
     on!(on_duplicate, |app, ui| duplicate(&app, ui));
     on!(on_export, |app, ui| export(&app, ui));
     on!(on_delete, |app, ui, files| delete_instance(&app, ui, files));

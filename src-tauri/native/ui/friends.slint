@@ -3,7 +3,7 @@
 import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, EmptyState, PageTitle, Sheet, Spinner, Scroll } from "theme.slint";
 import { Nav } from "shell.slint";
 import { Accounts } from "account.slint";
-import { CallLayer } from "party.slint";
+import { CallLayer, Party } from "party.slint";
 export { Party, CallMember, CallInvite } from "party.slint";
 
 export struct Friend { uuid: string, name: string, status: string, online: bool, head: image, unread: int, shown: bool, in-call: bool, can-join: bool }
@@ -46,6 +46,8 @@ export global Social {
     in property <image> chat-head;
     in property <image> chat-head-b;
     in property <bool> chat-online;
+    // End-to-end encrypted (there's a safety code to show).
+    in property <bool> chat-encrypted;
     // call | invite | ringing | in-call | "" (no calls)
     in property <string> chat-call;
     // join | ask | asked | ""
@@ -432,7 +434,7 @@ component Chat inherits Solid {
         width: parent.width; height: parent.height;
         icon: "chat";
         title: Social.friends.length > 0 || Social.groups.length > 0 ? "Pick a friend or a group to chat" : "Chats show up here";
-        body: "Messages are shared with Orbit Client, on every device you sign in on.";
+        body: "Your chats are the same here and in Orbit Client.";
     }
     if Social.sel-kind != "": VerticalLayout {
         // ---- header ----
@@ -532,6 +534,7 @@ component Chat inherits Solid {
             border-radius: 20px;
             ml := VerticalLayout {
                 padding: 6px; spacing: 2px;
+                if Social.chat-encrypted: MenuItem { text: "Safety code"; icon: "key"; clicked => { root.menu = false; Social.chat-action("code"); } }
                 if Social.sel-kind == "friend": MenuItem { text: "Remove friend"; icon: "user"; clicked => { root.menu = false; Social.chat-action("remove"); } }
                 if Social.sel-kind == "friend": MenuItem { text: "Block"; icon: "x"; danger: true; clicked => { root.menu = false; Social.chat-action("block"); } }
                 if Social.sel-kind == "group": MenuItem { text: "Add people"; icon: "plus"; clicked => { root.menu = false; Social.chat-action("add-people"); } }
@@ -553,6 +556,8 @@ export component FriendsPage inherits Rectangle {
     property <length> side: 40px;
     property <length> list-w: clamp((root.width - 2 * side) * 0.3, 270px, 330px);
     property <length> body-h: root.height - top - 24px;
+    changed list-w => { Party.list-w = self.list-w; }
+    init => { Party.list-w = self.list-w; }
     title := PageTitle { x: root.side; y: 16px; width: root.width - 2 * root.side; title: "Friends"; }
     if !Social.signed-in && Social.loaded: Solid {
         x: root.side; y: root.top; width: root.width - 2 * root.side; height: root.body-h;
@@ -564,7 +569,10 @@ export component FriendsPage inherits Rectangle {
             Button { text: "Sign in"; primary: true; clicked => { Accounts.open-menu(); } }
         }
     }
-    if Social.signed-in || !Social.loaded: List { x: root.side; y: root.top; width: root.list-w; height: root.body-h; }
+    if Social.signed-in || !Social.loaded: List {
+        x: root.side; y: root.top; width: root.list-w;
+        height: root.body-h - (Party.stack > 0 ? Party.stack + 12px : 0px);
+    }
     if Social.signed-in || !Social.loaded: Chat {
         x: root.side + root.list-w + 16px; y: root.top;
         width: root.width - 2 * root.side - root.list-w - 16px; height: root.body-h;
@@ -623,7 +631,7 @@ export component SocialOverlays inherits Rectangle {
         HorizontalLayout {
             alignment: end; spacing: 8px;
             Button { text: "Cancel"; clicked => { Social.close-sheet(); } }
-            Button { text: Social.confirm-label; danger: true; busy: Social.busy; clicked => { Social.confirm(); } }
+            Button { text: Social.confirm-label; danger: Social.confirm-label != "Copy code"; primary: Social.confirm-label == "Copy code"; busy: Social.busy; clicked => { Social.confirm(); } }
         }
     }
     if Social.sheet == "rename": Sheet {

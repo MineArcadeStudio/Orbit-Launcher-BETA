@@ -46,6 +46,38 @@ struct Link {
     slot: u32,
     prefix: u32,
     counter: AtomicU64,
+    heard: std::sync::Mutex<Heard>,
+}
+
+/// Which of the relay's packets were already heard, so a recorded one can't be played to us again. The relay
+/// numbers everything it sends us during a call, with the same prefix throughout.
+#[derive(Default)]
+struct Heard {
+    prefix: Option<u32>,
+    highest: u64,
+    /// Bit n: the packet n before the highest was heard.
+    seen: u128,
+}
+
+impl Heard {
+    /// True once for each packet; false for one heard before or too far back to tell.
+    fn fresh(&mut self, prefix: u32, counter: u64) -> bool {
+        if *self.prefix.get_or_insert(prefix) != prefix {
+            return false;
+        }
+        if counter > self.highest {
+            let ahead = counter - self.highest;
+            self.seen = if ahead < 128 { self.seen << ahead } else { 0 } | 1;
+            self.highest = counter;
+            return true;
+        }
+        let back = self.highest - counter;
+        if back >= 128 || self.seen & (1 << back) != 0 {
+            return false;
+        }
+        self.seen |= 1 << back;
+        true
+    }
 }
 
 impl Link {
@@ -84,6 +116,11 @@ impl Link {
             .cipher
             .decrypt(Nonce::from_slice(&packet[5..17]), Payload { msg: &packet[17..], aad: &packet[..5] })
             .ok()?;
+        let prefix = u32::from_be_bytes(packet[5..9].try_into().ok()?);
+        let counter = u64::from_be_bytes(packet[9..17].try_into().ok()?);
+        if !self.heard.lock().unwrap_or_else(|e| e.into_inner()).fresh(prefix, counter) {
+            return None;
+        }
         Some((speaker, plain))
     }
 }
@@ -118,6 +155,7 @@ impl PartyVoice {
             slot,
             prefix: OsRng.next_u32(),
             counter: AtomicU64::new(0),
+            heard: Default::default(),
         });
         link.keepalive().await?;
 
@@ -197,7 +235,7 @@ mod tests {
         socket.set_nonblocking(true).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let socket = rt.block_on(async { UdpSocket::from_std(socket).unwrap() });
-        Link { socket: Arc::new(socket), cipher: Aes256Gcm::new_from_slice(&key).unwrap(), slot: 7, prefix: 1, counter: AtomicU64::new(0) }
+        Link { socket: Arc::new(socket), cipher: Aes256Gcm::new_from_slice(&key).unwrap(), slot: 7, prefix: 1, counter: AtomicU64::new(0), heard: Default::default() }
     }
 
     /// Seals like the relay does, so `open` is checked against the server's format.
@@ -209,6 +247,21 @@ mod tests {
         let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
         let sealed = cipher.encrypt(Nonce::from_slice(&head[5..17]), Payload { msg: plain, aad: &head[..5] }).unwrap();
         [head.to_vec(), sealed].concat()
+    }
+
+    #[test]
+    fn recorded_packets_are_heard_once() {
+        let mut heard = Heard::default();
+        assert!(heard.fresh(9, 5));
+        assert!(!heard.fresh(9, 5), "the same one again");
+        assert!(heard.fresh(9, 8));
+        assert!(heard.fresh(9, 6), "a little late is fine");
+        assert!(!heard.fresh(9, 6));
+        assert!(heard.fresh(9, 500));
+        assert!(!heard.fresh(9, 8), "from long ago");
+        assert!(heard.fresh(9, 500 - 127));
+        assert!(!heard.fresh(9, 500 - 128));
+        assert!(!heard.fresh(10, 501), "not from this call");
     }
 
     #[test]
@@ -227,6 +280,7 @@ mod tests {
         let ours = link(key);
         let packet = relay_packet(key, 42, &[1, 0, 9, 0xAA, 0xBB]);
         assert_eq!(ours.open(&packet), Some((42, vec![1, 0, 9, 0xAA, 0xBB])));
+        assert_eq!(ours.open(&packet), None, "a recorded packet played again");
         // Someone else's key, a changed header or a client->relay packet: refused.
         assert_eq!(link([4u8; 32]).open(&packet), None);
         let mut tampered = packet.clone();

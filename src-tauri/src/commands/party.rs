@@ -126,6 +126,95 @@ pub async fn party_api_with(state: &AppState, path: &str, body: Option<Value>) -
     call_with(state, path.to_string(), body.map(|b| b.to_string())).await
 }
 
+/// What Party Chat's server says about a route it doesn't have (a group that isn't there has its own message).
+const NO_ROUTE: &str = "not found";
+
+/// Tells Party Chat's server this PC's message key when it's time, and asks for the keys of a group.
+async fn refresh_group(state: &AppState, group: &str) -> Result<()> {
+    let account = active_account(state).await?;
+    let ask = async {
+        if let Some(key) = state.sealed.key_for_party(&account).await? {
+            call(state, format!("/groups/key?key={key}")).await?;
+            state.sealed.told_party(&account).await?;
+        }
+        call(state, format!("/groups/keys?group={}", enc(group))).await
+    };
+    let answer = match ask.await {
+        // A server from before encrypted groups: nobody has keys.
+        Err(e) if [NO_ROUTE, crate::core::social::NEEDS_UPDATE].contains(&e.to_string().as_str()) => Value::Null,
+        other => other?,
+    };
+    state.sealed.take_group(&account, group, &answer).await
+}
+
+/// Whether a group's messages are end-to-end encrypted (everyone in it has an Orbit that can read those).
+pub async fn group_encrypted_with(state: &AppState, group: &str, members: &[String]) -> Result<bool> {
+    let account = active_account(state).await?;
+    if let Some(known) = state.sealed.group_encrypted(&account, group, members).await? {
+        return Ok(known);
+    }
+    refresh_group(state, group).await?;
+    Ok(state.sealed.group_encrypted(&account, group, members).await?.unwrap_or(false))
+}
+
+/// A group's messages after an id, opened; each has `sealed` (whether it came encrypted).
+pub async fn group_messages_with(state: &AppState, group: &str, after: u64) -> Result<Vec<Value>> {
+    let account = active_account(state).await?;
+    let mut answer = call(state, format!("/groups/messages?group={}&after={after}&e2e=1", enc(group))).await?;
+    if state.sealed.group_has_strangers(&account, &mut answer).await.unwrap_or(false) {
+        refresh_group(state, group).await?;
+    }
+    state.sealed.open_group(&account, group, &mut answer).await;
+    Ok(answer.get_mut("messages").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default())
+}
+
+/// Sends a text to a group. `members` is who the player sees in it: nobody else gets to read it.
+pub async fn group_send_with(state: &AppState, group: &str, members: &[String], text: String) -> Result<Value> {
+    let account = active_account(state).await?;
+    refresh_group(state, group).await?;
+    let text = state.sealed.for_group(&account, group, members, text).await?;
+    call_with(state, format!("/groups/send?group={}", enc(group)), Some(serde_json::json!({ "text": text }).to_string())).await
+}
+
+/// The digits everyone in a group sees the same when nobody else reads it; None when it isn't encrypted.
+pub async fn group_code_with(state: &AppState, group: &str) -> Result<Option<String>> {
+    let account = active_account(state).await?;
+    refresh_group(state, group).await?;
+    state.sealed.group_code(&account, group).await
+}
+
+/// Players who have a PC that wasn't there before; each is given once.
+pub async fn new_keys_with(state: &AppState) -> Vec<String> {
+    let Ok(account) = active_account(state).await else { return Vec::new() };
+    state.sealed.new_keys(&account).await.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Groups against test servers (`ORBIT_SOCIAL_SERVER`, `ORBIT_PARTY_SERVER`, `ORBIT_SOCIAL_TOKEN`) with the account
+    /// in `ORBIT_TEST_DIR`. `ORBIT_TEST_DO`: `send|group|uuid,uuid|text`, `read|group`, `state|group|uuids`, `code|group`,
+    /// `news`; several on separate lines. Prints a `>>` line for each. orbit-party-server/test/test_groups.py runs it.
+    #[tokio::test]
+    #[ignore]
+    async fn groups_against_a_test_server() {
+        let state = AppState::new(crate::core::paths::AppPaths::new(std::env::var("ORBIT_TEST_DIR").unwrap())).unwrap();
+        for line in std::env::var("ORBIT_TEST_DO").unwrap().lines() {
+            let list = |m: &str| m.split(',').map(String::from).collect::<Vec<_>>();
+            let out = match line.splitn(4, '|').collect::<Vec<_>>()[..] {
+                ["send", group, members, text] => group_send_with(&state, group, &list(members), text.into()).await,
+                ["read", group] => group_messages_with(&state, group, 0).await.map(Value::from),
+                ["state", group, members] => group_encrypted_with(&state, group, &list(members)).await.map(Value::from),
+                ["code", group] => group_code_with(&state, group).await.map(Value::from),
+                ["news"] => Ok(new_keys_with(&state).await.into()),
+                _ => panic!("unknown: {line}"),
+            };
+            println!(">>{}", out.unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() })));
+        }
+    }
+}
+
 /// Party Chat's noise suppression, the way Crispy does it: RNNoise (nnnoiseless), a small neural network
 /// that keeps speech and takes out the rest (fans, typing, hum, traffic). One denoiser for the microphone,
 /// kept between frames; `reset` starts it fresh (a new call or another microphone).

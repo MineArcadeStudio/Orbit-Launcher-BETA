@@ -36,6 +36,7 @@ pub mod report;
 pub mod path_security;
 pub mod scan;
 pub mod screenshots;
+pub mod sealed;
 pub mod servers;
 pub mod skin;
 pub mod social;

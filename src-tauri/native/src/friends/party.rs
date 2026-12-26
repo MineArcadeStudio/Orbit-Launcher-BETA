@@ -1,30 +1,53 @@
 //! Party Chat (beta): calls with friends and groups through Party Chat's server, and the voice link to its
 //! relay (`core::party`, through the native Host: frames from the party come back as `party-voice` events).
 //!
-//! The web launcher records, encodes and plays the audio with WebCodecs. The native app has no Opus codec or
-//! audio device code yet, so here the link only shows who is talking; to talk, the call moves to Minecraft
-//! (Orbit Client does its own audio). Calls, ringing, answering, moving and leaving all work.
+//! The sound itself (microphone, speakers, Opus, echo and noise, the ringtone) is in `voice`. While a game with
+//! Orbit Client has the call, the launcher lets go of the devices and only shows the call.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orbit_launcher_lib::commands::party as cmd;
 use serde_json::Value;
 use slint::{ComponentHandle, Global, Model, ModelRc, VecModel};
 
+use super::voice::{self, VoicePrefs};
 use super::{head, same, st as social_st};
 use crate::ctx::{self, App};
 use crate::{AppWindow, CallInvite, CallMember, Party};
 
 const IDLE: Duration = Duration::from_secs(4);
 const ACTIVE: Duration = Duration::from_secs(1);
-/// Someone counts as talking for this long after their last voice frame.
-const SPEAKING: Duration = Duration::from_millis(300);
+static RINGTONE: &[u8] = include_bytes!("../../../../src/assets/sounds/ringtone.ogg");
 
-const NO_AUDIO: &str = "Voice isn't in this version of the launcher yet: you can see who's talking. Start Orbit Client and move the call there to talk.";
+/// The call's audio while the launcher has it. Friends' frames come in on the voice link's thread.
+static CALL: Mutex<Option<voice::Call>> = Mutex::new(None);
+
+fn audio<R>(f: impl FnOnce(&voice::Call) -> R) -> Option<R> {
+    CALL.lock().ok()?.as_ref().map(f)
+}
+
+/// Lets go of the microphone and speakers.
+fn stop_audio() {
+    if let Ok(mut c) = CALL.lock() {
+        *c = None;
+    }
+}
+
+/// A `party-voice` event: one frame from someone in the call.
+pub fn hear(frame: &Value) {
+    let number = |k: &str| frame.get(k).and_then(Value::as_u64);
+    let (Some(slot), Some(seq), Some(data)) = (number("slot"), number("seq"), frame.get("data").and_then(Value::as_array)) else { return };
+    let opus: Vec<u8> = data.iter().filter_map(|b| Some(b.as_u64()? as u8)).collect();
+    audio(|c| c.hear(slot as u32, seq as u16, &opus));
+}
+
+/// Settings > Voice chat changed: works straight away, also in a call.
+pub fn set_voice_prefs(prefs: VoicePrefs) {
+    audio(|c| c.set_prefs(prefs));
+}
 
 #[derive(Default)]
 struct Pt {
@@ -43,9 +66,6 @@ struct Pt {
     answering: String,
     polling: bool,
     /// Party id -> its incoming-call notification.
-    toasts: HashMap<String, i32>,
-    /// Voice slot -> when we last heard them.
-    heard: HashMap<u32, Instant>,
     /// Who was talking at the last draw (so the 150 ms tick only redraws on a change).
     talking: Vec<String>,
 }
@@ -55,6 +75,7 @@ thread_local! {
     static TIMER: slint::Timer = slint::Timer::default();
     static TICK: slint::Timer = slint::Timer::default();
     static APP: RefCell<Option<Arc<App>>> = const { RefCell::new(None) };
+    static RING: RefCell<Option<voice::Ring>> = const { RefCell::new(None) };
 }
 
 fn pt<R>(f: impl FnOnce(&mut Pt) -> R) -> R {
@@ -105,13 +126,9 @@ pub fn group_summary() -> HashMap<String, u64> {
 /// Another account (or signed out): no call, no link.
 pub fn reset() {
     let had = pt(|p| p.party.is_some() || !p.voice_key.is_empty());
-    let toasts: Vec<i32> = pt(|p| p.toasts.values().copied().collect());
     pt(|p| *p = Pt::default());
-    if let Some(ui) = APP.with(|a| a.borrow().clone()).and_then(|a| a.weak.upgrade()) {
-        for id in toasts {
-            ctx::dismiss(&ui, id);
-        }
-    }
+    stop_audio();
+    ring(false);
     if had {
         let a = self::app();
         let a2 = a.clone();
@@ -167,48 +184,23 @@ fn apply(ui: &AppWindow, state: Value, game_running: bool) {
 
     let had = pt(|p| p.party.as_ref().map(|p| text(p, "id")));
     let now = party.as_ref().map(|p| text(p, "id"));
-    if had.is_some() && now.is_none() {
+    // Hanging up says so itself.
+    if had.is_some() && now.is_none() && !pt(|p| p.leaving) {
         ctx::toast(ui, "info", "The call ended", "");
     }
     if had != now {
         pt(|p| {
             p.started = now.as_ref().map(|_| Instant::now());
-            p.heard.clear();
         });
-    }
-
-    // Incoming calls: one notification each, gone when the call stops ringing.
-    let ids: Vec<String> = invites.iter().map(|i| text(i, "party")).collect();
-    let gone: Vec<(String, i32)> = pt(|p| p.toasts.iter().filter(|(k, _)| !ids.contains(k)).map(|(k, v)| (k.clone(), *v)).collect());
-    for (party_id, toast) in gone {
-        ctx::dismiss(ui, toast);
-        pt(|p| p.toasts.remove(&party_id));
-    }
-    for invite in &invites {
-        let id = text(invite, "party");
-        if pt(|p| p.toasts.contains_key(&id)) {
-            continue;
-        }
-        let from = invite.get("from").cloned().unwrap_or_default();
-        let members = invite.get("members").and_then(Value::as_u64).unwrap_or(1);
-        let body = if members > 1 { format!("Group call · {members} people") } else { "Party Chat".into() };
-        let answer_id = id.clone();
-        let toast = ctx::toast_with(
-            ui,
-            "call",
-            &format!("{} is calling", name_of(&from)),
-            &body,
-            "Answer",
-            Some(Rc::new(move |ui: &AppWindow| answer(ui, &answer_id))),
-        );
-        pt(|p| p.toasts.insert(id, toast));
     }
 
     // The launcher has the voice link when the server says the launcher has your side of the call. A server from
     // before devices sends none: then the launcher only steps aside for a running game.
     let holder = voice.as_ref().map(|v| text(v, "device")).filter(|d| !d.is_empty()).unwrap_or_else(|| "legacy".into());
     let here = voice.is_some() && (holder == "launcher" || (holder == "legacy" && !game_running));
-    let key = match (&voice, here) {
+    // On its way out (leaving, or moving to the game): the poll after that says who has it.
+    let link_here = here && !pt(|p| p.leaving || p.moving);
+    let key = match (&voice, link_here) {
         (Some(v), true) => {
             let mut v = v.clone();
             if let Some(o) = v.as_object_mut() {
@@ -222,11 +214,11 @@ fn apply(ui: &AppWindow, state: Value, game_running: bool) {
         pt(|p| {
             p.voice_key = key.clone();
             p.problem.clear();
-            p.heard.clear();
         });
+        stop_audio();
         let a = self::app();
         let a2 = a.clone();
-        let link = voice.clone().filter(|_| here);
+        let link = voice.clone().filter(|_| link_here);
         a.spawn(
             async move {
                 cmd::party_voice_stop_with(&a2.state).await.ok();
@@ -241,17 +233,17 @@ fn apply(ui: &AppWindow, state: Value, game_running: bool) {
                 if pt(|p| p.voice_key != key) {
                     return;
                 }
-                pt(|p| {
-                    p.problem = match &result {
-                        Ok(true) => NO_AUDIO.into(),
-                        Ok(false) => String::new(),
-                        Err(e) => e.clone(),
-                    }
-                });
+                if let Ok(true) = result {
+                    start_audio();
+                }
+                pt(|p| p.problem = result.err().unwrap_or_default());
                 draw(ui);
             },
         );
     }
+
+    // A game with Orbit Client rings in the game instead.
+    ring(!invites.is_empty() && !game_running);
 
     pt(|p| {
         p.party = party;
@@ -263,6 +255,34 @@ fn apply(ui: &AppWindow, state: Value, game_running: bool) {
     super::sync_groups(Some(groups), false);
     start_tick();
     super::redraw();
+}
+
+/// The link is up: open the devices. Your frames go out in order, on one task that ends with the call.
+fn start_audio() {
+    let a = app();
+    let (muted, deafened) = pt(|p| (p.muted, p.deafened));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u16, Vec<u8>)>();
+    let state = a.state.clone();
+    a.rt.spawn(async move {
+        while let Some((seq, frame)) = rx.recv().await {
+            let _ = cmd::party_voice_send_with(&state, seq, &frame).await;
+        }
+    });
+    let call = voice::Call::start(crate::settings::voice_prefs(&a), muted, deafened, move |seq, frame| _ = tx.send((seq, frame)));
+    if let Ok(mut c) = CALL.lock() {
+        *c = Some(call);
+    }
+}
+
+fn ring(on: bool) {
+    RING.with(|r| {
+        let mut r = r.borrow_mut();
+        if !on {
+            *r = None;
+        } else if r.is_none() {
+            *r = Some(voice::Ring::start(crate::settings::voice_prefs(&app()).output, RINGTONE));
+        }
+    });
 }
 
 // ---------------------------------------------------------------- actions
@@ -352,20 +372,26 @@ fn clock_of(started: Option<Instant>) -> String {
 }
 
 fn talking_now() -> Vec<String> {
-    pt(|p| {
-        if p.deafened || p.voice_key.is_empty() {
-            return Vec::new();
-        }
-        let members = list(p.party.as_ref(), "members");
+    let (members, deafened, muted) = pt(|p| (list(p.party.as_ref(), "members"), p.deafened, p.muted));
+    audio(|c| {
         members
             .iter()
             .filter(|m| {
+                if me_is(&text(m, "uuid")) {
+                    return !muted && !deafened && c.talking();
+                }
                 let slot = m.get("slot").and_then(Value::as_u64).unwrap_or(u64::MAX) as u32;
-                p.heard.get(&slot).map(|t| t.elapsed() < SPEAKING).unwrap_or(false)
+                !deafened && c.hearing(slot)
             })
             .map(|m| text(m, "uuid"))
             .collect()
     })
+    .unwrap_or_default()
+}
+
+/// What the link says is wrong, or else the devices.
+fn with_devices(problem: String) -> String {
+    if problem.is_empty() { audio(|c| c.problem()).unwrap_or_default() } else { problem }
 }
 
 pub fn draw(ui: &AppWindow) {
@@ -427,7 +453,7 @@ pub fn draw(ui: &AppWindow) {
     g.set_game_running(game_running);
     g.set_moving(moving);
     g.set_leaving(leaving);
-    g.set_problem(if game_has_call { String::new() } else { problem }.into());
+    g.set_problem(if game_has_call { String::new() } else { with_devices(problem) }.into());
     g.set_clock(clock_of(started).into());
 }
 
@@ -462,7 +488,8 @@ fn start_tick() {
             let Some(ui) = app().weak.upgrade() else { return };
             let talking = talking_now();
             let g = Party::get(&ui);
-            if talking != pt(|p| p.talking.clone()) {
+            let problem = pt(|p| (!p.game_has_call).then(|| p.problem.clone())).map(with_devices).unwrap_or_default();
+            if talking != pt(|p| p.talking.clone()) || g.get_problem() != problem.as_str() {
                 draw(&ui);
             } else {
                 let clock = clock_of(pt(|p| p.started));
@@ -485,15 +512,6 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         schedule(Duration::from_millis(1500));
     }
 
-    // Voice frames from the party: only who's talking is used here (see the top of this file).
-    ctx::on_event(|_, event, payload| {
-        if event != "party-voice" {
-            return;
-        }
-        if let Some(slot) = payload.get("slot").and_then(Value::as_u64) {
-            pt(|p| p.heard.insert(slot as u32, Instant::now()));
-        }
-    });
     // A game closing can hand the call back to the launcher.
     ctx::on_event(|_, event, _| {
         if event == "game://exit" {
@@ -504,21 +522,34 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_mute(move || {
         if let Some(ui) = weak.upgrade() {
-            pt(|p| p.muted = !p.muted);
+            let on = pt(|p| {
+                p.muted = !p.muted;
+                p.muted
+            });
+            audio(|c| c.set_muted(on));
             draw(&ui);
         }
     });
     let weak = ui.as_weak();
     g.on_deafen(move || {
         if let Some(ui) = weak.upgrade() {
-            pt(|p| p.deafened = !p.deafened);
+            let on = pt(|p| {
+                p.deafened = !p.deafened;
+                p.deafened
+            });
+            audio(|c| c.set_deafened(on));
             draw(&ui);
         }
     });
     let weak = ui.as_weak();
     g.on_leave(move || {
         let Some(ui) = weak.upgrade() else { return };
-        pt(|p| p.leaving = true);
+        // The microphone is off the moment you leave, not when the server answers.
+        pt(|p| {
+            p.leaving = true;
+            p.voice_key.clear();
+        });
+        stop_audio();
         draw(&ui);
         let a = self::app();
         act(async move { cmd::party_leave_with(&a.state).await }, Some("You left the call".into()), |ui| {
@@ -529,7 +560,11 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_move(move |to| {
         let Some(ui) = weak.upgrade() else { return };
-        pt(|p| p.moving = true);
+        pt(|p| {
+            p.moving = true;
+            p.voice_key.clear();
+        });
+        stop_audio();
         draw(&ui);
         let a = self::app();
         let msg = if to == "game" { "Call moved to Minecraft" } else { "Call moved to the launcher" };
@@ -542,18 +577,12 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     let weak = ui.as_weak();
     g.on_answer(move |party| {
         if let Some(ui) = weak.upgrade() {
-            if let Some(t) = pt(|p| p.toasts.remove(party.as_str())) {
-                ctx::dismiss(&ui, t);
-            }
             answer(&ui, &party);
         }
     });
     let weak = ui.as_weak();
     g.on_decline(move |party| {
         if let Some(ui) = weak.upgrade() {
-            if let Some(t) = pt(|p| p.toasts.remove(party.as_str())) {
-                ctx::dismiss(&ui, t);
-            }
             decline(&ui, &party);
         }
     });

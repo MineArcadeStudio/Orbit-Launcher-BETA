@@ -40,7 +40,10 @@ pub async fn social_poll(state: State<'_, AppState>, since: u64) -> Result<Value
 /// [`social_poll`] without Tauri.
 pub async fn social_poll_with(state: &AppState, since: u64) -> Result<Value> {
     let presence = if state.running_games().await.is_empty() { "&server=launcher" } else { "&presence=0" };
-    call(state, format!("/social/poll?since={since}{presence}"), None).await
+    let account = active_account(state).await?;
+    let mut poll = state.social.call(&state.http, &account, &format!("/social/poll?since={since}{presence}&e2e=1"), None).await?;
+    state.sealed.open_poll(&state.social, &state.http, &account, &mut poll).await?;
+    Ok(poll)
 }
 
 /// The advent calendar on the Orbit server: this account's claimed doors this year and the doors open now.
@@ -117,5 +120,13 @@ pub async fn social_message(state: State<'_, AppState>, to: String, text: String
 
 /// [`social_message`] without Tauri.
 pub async fn social_message_with(state: &AppState, to: &str, text: String) -> Result<Value> {
-    call(state, format!("/messages/send?to={}", enc(to)), Some(text)).await
+    let account = active_account(state).await?;
+    let body = state.sealed.for_friend(&state.social, &state.http, &account, to, text).await?;
+    state.social.call(&state.http, &account, &format!("/messages/send?to={}", enc(to)), Some(body)).await
+}
+
+/// The digits to compare with a friend to be sure nobody else reads the chat; None when it isn't encrypted.
+pub async fn social_safety_code_with(state: &AppState, friend: &str) -> Result<Option<String>> {
+    let account = active_account(state).await?;
+    state.sealed.safety_code(&account, friend).await
 }

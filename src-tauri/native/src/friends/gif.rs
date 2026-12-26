@@ -39,6 +39,9 @@ pub fn first_frame(data: &[u8]) -> Option<image::RgbaImage> {
     let d = data.get(at..at + 10)?;
     let (left, top) = (u16::from_le_bytes([d[1], d[2]]) as u32, u16::from_le_bytes([d[3], d[4]]) as u32);
     let (w, h) = (u16::from_le_bytes([d[5], d[6]]) as u32, u16::from_le_bytes([d[7], d[8]]) as u32);
+    if w == 0 || h == 0 || w > 2048 || h > 2048 {
+        return None;
+    }
     let iflags = d[9];
     at += 10;
     let mut palette = global;
@@ -141,10 +144,12 @@ fn lzw(packed: &[u8], min_code: u8, want: usize) -> Vec<u8> {
                 return out;
             }
             let Some(p) = prev else {
-                if (code as usize) < table.len() {
-                    write(code, &table, &mut buf);
-                    out.extend_from_slice(&buf);
+                // The first code is always a plain colour; anything else is a damaged (or hostile) file.
+                if code >= clear {
+                    return out;
                 }
+                write(code, &table, &mut buf);
+                out.extend_from_slice(&buf);
                 prev = Some(code);
                 continue;
             };
@@ -176,6 +181,29 @@ fn lzw(packed: &[u8], min_code: u8, want: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn damaged_gifs_never_crash() {
+        // The first code points past the table, and the next one builds on it.
+        assert!(super::lzw(&[0xFF, 0xFF, 0xFF, 0xFF], 2, 16).is_empty());
+        // Any codes at all: no crash and no runaway size.
+        let mut seed = 7u32;
+        for _ in 0..3000 {
+            let bytes: Vec<u8> = (0..60)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 16) as u8
+                })
+                .collect();
+            for min_code in 2..=8 {
+                super::lzw(&bytes, min_code, 64);
+            }
+        }
+        // A frame bigger than any chat GIF is refused before memory is set aside for it.
+        let mut huge = vec![0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0];
+        huge.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 2, 0, 0x3B]);
+        assert!(super::first_frame(&huge).is_none());
+    }
+
     #[test]
     fn decodes_a_tiny_gif() {
         // A 1x1 red GIF.

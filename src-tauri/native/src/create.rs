@@ -13,9 +13,8 @@ use orbit_launcher_lib::core::import::ImportCandidate;
 use orbit_launcher_lib::core::instance::LoaderKind;
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, VecModel};
 
-use crate::art;
 use crate::ctx::{self, ago, loader_label, size_label, App};
-use crate::{lobby, AppWindow, Create, ImportRow, Nav};
+use crate::{launchers, lobby, AppWindow, Create, ImportRow, LauncherCard, Nav};
 
 /// The loader Segmented, in order.
 const LOADERS: [LoaderKind; 5] = [LoaderKind::Vanilla, LoaderKind::Fabric, LoaderKind::Forge, LoaderKind::NeoForge, LoaderKind::Quilt];
@@ -26,9 +25,10 @@ struct St {
     latest: Option<String>,
     loader_versions: Vec<String>,
     lv_gen: u64,
-    planets_made: bool,
     candidates: Vec<ImportCandidate>,
     checked: Vec<bool>,
+    /// The launchers installed here, by name, with their icons.
+    installed: Vec<(String, Option<Image>)>,
     pack_path: Option<PathBuf>,
 }
 
@@ -77,7 +77,6 @@ fn pick(app: &Arc<App>, ui: &AppWindow, folder: bool, title: &str, done: impl Fn
 fn open_new(app: &Arc<App>, ui: &AppWindow) {
     let c = Create::get(ui);
     c.set_name("".into());
-    c.set_planet(0);
     c.set_loader(0);
     c.set_error("".into());
     c.set_busy(false);
@@ -90,24 +89,7 @@ fn open_new(app: &Arc<App>, ui: &AppWindow) {
     c.set_memory((memory as f32).clamp(1024.0, top));
     c.set_snapshots(snapshots);
     c.set_new_open(true);
-    make_planets(app, ui);
     load_versions(app, ui);
-}
-
-fn make_planets(app: &Arc<App>, ui: &AppWindow) {
-    if st(|s| s.planets_made) {
-        return;
-    }
-    // Placeholder slot first ("surprise me" shows an icon), then the kinds, drawn off the UI thread.
-    Create::get(ui).set_planets(ModelRc::new(VecModel::from(vec![Image::default(); art::PLANET_KINDS.len() + 1])));
-    app.spawn(
-        async move { art::PLANET_KINDS.iter().map(|k| ctx::pixels(&art::planet(&format!("preview-{k}"), k, 96))).collect::<Vec<_>>() },
-        |ui, list| {
-            st(|s| s.planets_made = true);
-            let images: Vec<Image> = std::iter::once(Image::default()).chain(list.into_iter().map(Image::from_rgba8)).collect();
-            Create::get(ui).set_planets(ModelRc::new(VecModel::from(images)));
-        },
-    );
 }
 
 fn name_placeholder(ui: &AppWindow) {
@@ -217,12 +199,10 @@ fn create(app: &Arc<App>, ui: &AppWindow) {
     }
     let typed = c.get_name().trim().to_string();
     let name = if typed.is_empty() { default_name(loader, &gv) } else { typed };
-    let planet = c.get_planet();
-    let tags = if planet > 0 { art::PLANET_KINDS.get(planet as usize - 1).map(|k| vec![format!("planet:{k}")]).unwrap_or_default() } else { vec![] };
     let memory = ((c.get_memory() / 512.0).round() * 512.0) as u32;
     c.set_busy(true);
     c.set_error("".into());
-    let args = CreateInstanceArgs { name, game_version: gv, loader, loader_version, icon: None, group: None, tags, install_loader: loader != LoaderKind::Vanilla };
+    let args = CreateInstanceArgs { name, game_version: gv, loader, loader_version, icon: None, group: None, tags: vec![], install_loader: loader != LoaderKind::Vanilla };
     let app2 = app.clone();
     let app3 = app.clone();
     app.spawn(
@@ -255,6 +235,10 @@ fn create(app: &Arc<App>, ui: &AppWindow) {
 // ---------------------------------------------------------------------------
 // Import from another launcher
 
+fn can_import(c: &ImportCandidate) -> bool {
+    c.game_version.as_deref().is_some_and(|g| !g.is_empty())
+}
+
 fn source_sub(c: &ImportCandidate) -> (String, bool) {
     let mut parts = Vec::new();
     let ok = c.game_version.as_deref().is_some_and(|g| !g.is_empty());
@@ -279,7 +263,7 @@ fn source_sub(c: &ImportCandidate) -> (String, bool) {
 /// Rows grouped by launcher, in the order each launcher was first found.
 fn draw_rows(ui: &AppWindow) {
     let c = Create::get(ui);
-    let (rows, picked) = st(|s| {
+    let (rows, picked, cards) = st(|s| {
         let mut order: Vec<String> = Vec::new();
         for cand in &s.candidates {
             if !order.contains(&cand.source) {
@@ -290,16 +274,38 @@ fn draw_rows(ui: &AppWindow) {
         let mut index = Vec::new();
         for group in &order {
             let mut first = true;
+            let icon = s.installed.iter().find(|(name, _)| name == group).and_then(|(_, icon)| icon.clone());
             for (i, cand) in s.candidates.iter().enumerate().filter(|(_, c)| &c.source == group) {
                 let (sub, ok) = source_sub(cand);
-                rows.push(ImportRow { id: cand.id.clone().into(), name: cand.name.clone().into(), sub: sub.into(), group: group.clone().into(), checked: s.checked[i] && ok, ok, first });
+                rows.push(ImportRow { id: cand.id.clone().into(), name: cand.name.clone().into(), sub: sub.into(), group: group.clone().into(), checked: s.checked[i] && ok, ok, first, has_icon: icon.is_some(), icon: icon.clone().unwrap_or_default() });
                 index.push(i);
                 first = false;
             }
         }
         let picked = s.checked.iter().zip(&s.candidates).filter(|(on, c)| **on && c.game_version.as_deref().is_some_and(|g| !g.is_empty())).count();
-        (rows, picked)
+        let cards: Vec<LauncherCard> = s
+            .installed
+            .iter()
+            .map(|(name, icon)| {
+                let theirs: Vec<(&ImportCandidate, bool)> = s.candidates.iter().zip(s.checked.iter().copied()).filter(|(c, _)| &c.source == name && can_import(c)).collect();
+                let sub = if theirs.is_empty() {
+                    "Nothing to import".to_string()
+                } else {
+                    format!("{} · {}", plural(theirs.len(), "instance", "instances"), size_label(theirs.iter().map(|(c, _)| c.size).sum()))
+                };
+                LauncherCard {
+                    name: name.into(),
+                    sub: sub.into(),
+                    count: theirs.len() as i32,
+                    checked: !theirs.is_empty() && theirs.iter().all(|(_, on)| *on),
+                    has_icon: icon.is_some(),
+                    icon: icon.clone().unwrap_or_default(),
+                }
+            })
+            .collect();
+        (rows, picked, cards)
     });
+    c.set_launchers(ModelRc::new(VecModel::from(cards)));
     c.set_rows(ModelRc::new(VecModel::from(rows)));
     c.set_picked(picked as i32);
 }
@@ -328,24 +334,41 @@ fn open_import(app: &Arc<App>, ui: &AppWindow) {
     c.set_pack_state("".into());
     c.set_pack_path("".into());
     c.set_pack_error("".into());
+    st(|s| s.pack_path = None);
+    find_launchers(app, ui, true, |_| {});
+}
+
+/// Looks in the launchers installed on this PC. `pick`: start with everything ticked.
+pub fn find_launchers(app: &Arc<App>, ui: &AppWindow, pick: bool, done: impl FnOnce(&AppWindow) + 'static) {
+    let c = Create::get(ui);
     st(|s| {
         s.candidates.clear();
         s.checked.clear();
-        s.pack_path = None;
+        s.installed.clear();
     });
     draw_rows(ui);
     c.set_scanning(true);
     c.set_scan_note("".into());
     let app2 = app.clone();
-    app.spawn(async move { imp::import_scan_with(&app2.state).await }, |ui, result| {
+    let look = async move {
+        let found = tokio::task::spawn_blocking(launchers::installed).await.unwrap_or_default();
+        let kinds = found.iter().map(|i| i.kind).collect();
+        imp::import_scan_only_with(&app2.state, kinds).await.map(|scan| (found, scan))
+    };
+    app.spawn(look, move |ui, result| {
         let c = Create::get(ui);
         c.set_scanning(false);
         match result {
-            Ok(scan) => {
-                let found: Vec<String> = scan.sources.iter().filter(|s| s.found).map(|s| s.label.clone()).collect();
-                c.set_scan_note(if found.is_empty() { String::new() } else { format!("Found {}", found.join(", ")) }.into());
+            Ok((found, scan)) => {
+                let empty: Vec<&str> = found.iter().map(|i| i.kind.label()).filter(|l| !scan.candidates.iter().any(|c| c.source == *l)).collect();
+                c.set_scan_note(if empty.is_empty() { String::new() } else { format!("Nothing in {}", empty.join(", ")) }.into());
+                st(|s| s.installed = found.into_iter().map(|i| (i.kind.label().to_string(), i.icon.map(Image::from_rgba8))).collect());
                 absorb(scan.candidates);
+                if !pick {
+                    st(|s| s.checked.fill(false));
+                }
                 draw_rows(ui);
+                done(ui);
             }
             Err(e) => {
                 ctx::toast(ui, "error", "Couldn't look for other launchers", &ctx::err(&e));
@@ -549,6 +572,17 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             st(|s| s.checked[index] = !s.checked[index]);
             draw_rows(ui);
         }
+    });
+    on!(on_toggle_launcher, |_app, ui, i: i32| {
+        st(|s| {
+            let Some((name, _)) = s.installed.get(i as usize) else { return };
+            let theirs: Vec<usize> = (0..s.candidates.len()).filter(|i| &s.candidates[*i].source == name && can_import(&s.candidates[*i])).collect();
+            let on = !theirs.iter().all(|i| s.checked[*i]);
+            for i in theirs {
+                s.checked[i] = on;
+            }
+        });
+        draw_rows(ui);
     });
     on!(on_browse, |app, ui| { browse(app, ui) });
     on!(on_run_import, |app, ui| { run_import(app, ui) });

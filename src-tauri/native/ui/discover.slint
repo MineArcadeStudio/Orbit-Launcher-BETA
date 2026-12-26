@@ -34,8 +34,11 @@ export global Discover {
     in property <string> state: "loading";
     in property <string> error;
     in property <string> results-line;
-    in property <bool> more;
-    in property <bool> loading-more;
+    // pages of results, from 1; page-list has 0 for a gap
+    in property <int> page: 1;
+    in property <int> pages: 1;
+    in property <[int]> page-list;
+    in property <bool> page-loading;
     // bumped by Rust when a new search starts, to scroll back to the top
     in-out property <int> scroll-reset;
 
@@ -92,7 +95,7 @@ export global Discover {
     callback toggle-category(int);
     callback clear-categories();
     callback reset-filters();
-    callback load-more();
+    callback go-page(int);
     callback retry();
     callback open(int);
     callback install(int);
@@ -283,13 +286,45 @@ component HitCard inherits Rectangle {
         HorizontalLayout {
             spacing: 10px; height: 32px;
             Text { text: root.hit.downloads + " downloads" + (root.hit.updated != "" ? "  ·  " + root.hit.updated : ""); color: Theme.faint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-            InstallButton {
+            install := InstallButton {
+                property <bool> up: cta.has-hover || self.hovered || root.hit.state != "";
+                // no room kept while it's hidden, so the line beside it isn't cut short
+                max-width: self.up ? 200px : 0px;
                 state: root.hit.state; pack: root.pack; clicked => { root.install(); }
-                opacity: cta.has-hover || self.hovered || root.hit.state != "" ? (root.hit.state == "installed" ? 0.55 : 1) : 0;
+                opacity: self.up ? (root.hit.state == "installed" ? 0.55 : 1) : 0;
                 animate opacity { duration: Theme.quick; }
             }
         }
     }
+}
+
+// One button in the page bar: a number, or an arrow.
+component PageButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> current;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: max(36px, t.preferred-width + 20px); height: 36px; border-radius: 18px;
+    background: current ? Theme.text : pta.has-hover && enabled ? #ffffff.with-alpha(0.10) : transparent;
+    opacity: enabled ? 1 : 0.35;
+    animate background { duration: Theme.quick; }
+    t := Text {
+        width: 100%; height: 100%; text: root.text; color: root.current ? Theme.ink : Theme.text; font-size: 13px; font-weight: 650;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    if root.icon != "": Icon { name: root.icon; width: 16px; height: 16px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+    pta := TouchArea { enabled: root.enabled && !root.current; mouse-cursor: self.enabled ? pointer : default; clicked => { root.clicked(); } }
+}
+
+component PageBar inherits HorizontalLayout {
+    spacing: 4px; alignment: center;
+    PageButton { icon: "left"; enabled: Discover.page > 1 && !Discover.page-loading; clicked => { Discover.go-page(Discover.page - 1); } }
+    for n in Discover.page-list: PageButton {
+        text: n == 0 ? "…" : n; current: n == Discover.page; enabled: n != 0 && !Discover.page-loading;
+        clicked => { Discover.go-page(n); }
+    }
+    PageButton { icon: "right"; enabled: Discover.page < Discover.pages && !Discover.page-loading; clicked => { Discover.go-page(Discover.page + 1); } }
 }
 
 // Search, filters and results.
@@ -336,10 +371,7 @@ component Browse inherits VerticalLayout {
             property <int> built: 3;
             Timer { interval: 24ms; running: results.built < Discover.hits.length; triggered => { results.built += 1; } }
             property <int> rows: ceil(Discover.hits.length / self.cols);
-            content-height: 28px + self.rows * (self.ch + self.gap) + 60px;
-            changed content-y => {
-                if (Discover.more && !Discover.loading-more && -self.content-y + self.height > self.content-height - 360px) { Discover.load-more(); }
-            }
+            content-height: 28px + self.rows * (self.ch + self.gap) + (Discover.pages > 1 ? 60px : 12px);
             Text { x: 0px; y: 0; height: 20px; text: Discover.results-line; color: Theme.dim; font-size: 12.5px; font-weight: 600; }
             for h[i] in Discover.hits: Rectangle {
                 x: mod(i, results.cols) * (results.cw + results.gap);
@@ -357,8 +389,7 @@ component Browse inherits VerticalLayout {
             HorizontalLayout {
                 y: 28px + results.rows * (results.ch + results.gap) + 4px; height: 40px; width: results.width;
                 alignment: center;
-                if Discover.loading-more: Spinner { width: 20px; height: 20px; y: 10px; }
-                if !Discover.loading-more && Discover.more: Button { horizontal-stretch: 0; text: "Load more"; clicked => { Discover.load-more(); } }
+                if Discover.pages > 1: PageBar { }
             }
         }
     }
@@ -603,7 +634,8 @@ component PackSheet inherits Sheet {
 
 export component DiscoverPage inherits Rectangle {
     VerticalLayout {
-        padding: 40px; padding-top: 16px; padding-bottom: 24px; spacing: 14px;
+        // the results run on to the window's edge
+        padding: 40px; padding-top: 16px; padding-bottom: !Discover.project-open && Discover.section != 5 && Discover.state == "ok" ? 0px : 24px; spacing: 14px;
         if !Discover.project-open: HorizontalLayout {
             spacing: 10px;
             TabStrip {

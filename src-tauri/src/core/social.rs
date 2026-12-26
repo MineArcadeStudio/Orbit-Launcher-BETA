@@ -21,6 +21,8 @@ use crate::error::{LauncherError, Result};
 /// could read the messages and the sign-in, or change the challenge.
 const SERVER: &str = "https://orbit-social.minearcade.org";
 const MOJANG_JOIN: &str = "https://sessionserver.mojang.com/session/minecraft/join";
+/// What a request to a route the server doesn't have (yet) fails with.
+pub(crate) const NEEDS_UPDATE: &str = "Orbit's friends server needs an update.";
 /// Fixed start of what is signed with Mojang; the server and Orbit Client use the same.
 const SIGN_IN_PREFIX: &str = "orbit-sign-in-v2:";
 
@@ -111,7 +113,7 @@ impl Social {
             let json: Value = match serde_json::from_str(&text) {
                 Ok(json) => json,
                 // An old cosmetics server without these routes answers with a 404 page.
-                Err(_) if status.as_u16() == 404 => return Err(LauncherError::msg("Orbit's friends server needs an update.")),
+                Err(_) if status.as_u16() == 404 => return Err(LauncherError::msg(NEEDS_UPDATE)),
                 Err(_) => return Err(LauncherError::msg(format!("Friends server error ({status})"))),
             };
             if !status.is_success() {

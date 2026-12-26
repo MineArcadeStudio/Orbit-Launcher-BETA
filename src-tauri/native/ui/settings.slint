@@ -2,6 +2,7 @@
 // Everything saves as soon as it changes; only a failure says anything.
 import { Theme, Icon, Glass, Solid, Button, IconButton, Toggle, TextField, Segmented, Slider, Spinner, SettingRow, Group, PageTitle, EmptyState, Sheet, Scroll } from "theme.slint";
 import { Accounts, Prefs, SectionItem } from "account.slint";
+import { Picker } from "discover.slint";
 
 component SectionButton inherits Rectangle {
     in property <SectionItem> item;
@@ -34,7 +35,7 @@ component SliderRow inherits Rectangle {
     callback moved(float);
     callback released(float);
     min-height: col.preferred-height;
-    if !root.first: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: Theme.line; }
+    if !root.first: Rectangle { x: 16px; y: 0; width: parent.width - 32px; height: 1px; background: Theme.line; }
     col := VerticalLayout {
         padding: 16px; padding-top: 14px; padding-bottom: 14px; spacing: 10px;
         HorizontalLayout {
@@ -220,7 +221,7 @@ component AccountsSection inherits VerticalLayout {
             if Accounts.list.length > 0: VerticalLayout {
                 for a[i] in Accounts.list: Rectangle {
                     height: 64px;
-                    if i > 0: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: Theme.line; }
+                    if i > 0: Rectangle { x: 16px; y: 0; width: parent.width - 32px; height: 1px; background: Theme.line; }
                     HorizontalLayout {
                         padding-left: 16px; padding-right: 16px; spacing: 14px;
                         Rectangle {
@@ -336,6 +337,32 @@ component AppearanceSection inherits VerticalLayout {
     }
 }
 
+component VoiceSection inherits VerticalLayout {
+    spacing: 22px;
+    Group {
+        title: "Party Chat calls";
+        SettingRow {
+            first: true; title: "Microphone"; description: "";
+            Picker {
+                width: 320px; y: (parent.height - self.height) / 2; options: Prefs.microphones; current <=> Prefs.microphone;
+                changed(i) => { Prefs.set-number("microphone", i); }
+            }
+        }
+        SettingRow {
+            title: "Speakers"; description: "";
+            Picker {
+                width: 320px; y: (parent.height - self.height) / 2; options: Prefs.speakers; current <=> Prefs.speaker;
+                changed(i) => { Prefs.set-number("speaker", i); }
+            }
+        }
+        ToggleRow {
+            title: "Noise suppression"; description: "Takes fans, typing and hum out of your voice.";
+            on <=> Prefs.noise; toggled(v) => { Prefs.set-bool("noise", v); }
+        }
+    }
+    HorizontalLayout { padding-left: 16px; padding-right: 16px; Body { text: "When the call is in Minecraft, Orbit Client uses its own microphone and speaker settings, in the Party Chat mod."; } }
+}
+
 component StorageSection inherits VerticalLayout {
     spacing: 22px;
     Group {
@@ -385,7 +412,7 @@ component AboutSection inherits VerticalLayout {
             Button { text: "Open"; icon: "external"; y: (parent.height - self.height) / 2; clicked => { Prefs.open-url("https://github.com/MineArcadeStudio/Orbit-Launcher/releases"); } }
         }
     }
-    HorizontalLayout { padding-left: 14px; padding-right: 14px; Body { text: "Free and without ads. Orbit Launcher is MIT-licensed. Not affiliated with Mojang or Microsoft."; } }
+    HorizontalLayout { padding-left: 16px; padding-right: 16px; Body { text: "Free and without ads. Orbit Launcher is MIT-licensed. Not affiliated with Mojang or Microsoft."; } }
 }
 
 export component SettingsPage inherits Rectangle {
@@ -395,13 +422,14 @@ export component SettingsPage inherits Rectangle {
         { id: "java", label: "Java", icon: "terminal" },
         { id: "accounts", label: "Accounts", icon: "users" },
         { id: "skin", label: "Skin", icon: "shirt" },
+        { id: "voice", label: "Voice chat", icon: "mic" },
         { id: "appearance", label: "Appearance", icon: "sun" },
         { id: "storage", label: "Storage", icon: "folder" },
         { id: "help", label: "Beta and help", icon: "flag" },
         { id: "about", label: "About", icon: "info" },
     ];
     HorizontalLayout {
-        padding: 40px; padding-top: 16px; padding-bottom: 24px; spacing: 28px;
+        padding: 40px; padding-top: 16px; padding-bottom: 0px; spacing: 28px;
         VerticalLayout {
             width: 190px; spacing: 16px;
             PageTitle { title: "Settings"; }
@@ -438,6 +466,7 @@ export component SettingsPage inherits Rectangle {
                     if Prefs.section == "java": JavaSection { }
                     if Prefs.section == "accounts": AccountsSection { }
                     if Prefs.section == "skin": SkinSection { }
+                    if Prefs.section == "voice": VoiceSection { }
                     if Prefs.section == "appearance": AppearanceSection { }
                     if Prefs.section == "storage": StorageSection { }
                     if Prefs.section == "help": HelpSection { }

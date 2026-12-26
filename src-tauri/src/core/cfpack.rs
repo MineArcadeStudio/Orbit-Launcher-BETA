@@ -320,6 +320,7 @@ pub async fn install(
         }
 
         let filename = file.filename.clone();
+        curseforge::check_file(&file.filename, &file.url, file.hashes.get("sha1").map(String::as_str))?;
         let mut spec = DownloadSpec::new(&file.url, folder.join(&filename))
             .with_size(file.size)
             .with_label(&file.filename);

@@ -14,6 +14,7 @@ use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, VecMod
 use crate::ctx::{self, ago, count_label, loader_label, App, Pixels};
 use crate::{lobby, AppWindow, Choice, Discover, Hit, MdBlock, Nav, UpdRow, VerRow};
 
+/// Projects on one page of results. Only the page on screen is loaded.
 const PAGE: u32 = 20;
 /// Project types by section (5 is Updates).
 const TYPES: [&str; 5] = ["mod", "modpack", "shader", "resourcepack", "datapack"];
@@ -37,8 +38,8 @@ struct St {
     started: bool,
     gen: u64,
     raw: Vec<SearchHit>,
-    total: u32,
-    loading_more: bool,
+    /// The page asked for, counted from 0.
+    page: u32,
     game_versions: Vec<String>,
     category_tags: Vec<Tag>,
     cats_shown: Vec<String>,
@@ -420,7 +421,7 @@ fn target_changed(app: &Arc<App>, ui: &AppWindow, search: bool) {
     }
     apply_target_filters(ui);
     if search {
-        run_search(app, ui, false);
+        run_search(app, ui, 0);
     }
 }
 
@@ -486,7 +487,7 @@ fn hit_row(h: &SearchHit) -> Hit {
         author: h.author.clone().into(),
         description: h.description.clone().into(),
         downloads: count_label(h.downloads).into(),
-        updated: h.date_modified.as_deref().map(|d| ago(d).trim_end_matches(" ago").to_string()).unwrap_or_default().into(),
+        updated: h.date_modified.as_deref().map(|d| ago(d).trim_end_matches(" ago").replace(" months", " mo")).unwrap_or_default().into(),
         tags: tags.join(" · ").into(),
         icon: Image::default(),
         has_icon: false,
@@ -562,26 +563,39 @@ fn filters(ui: &AppWindow) -> SearchFilters {
     })
 }
 
-fn run_search(app: &Arc<App>, ui: &AppWindow, append: bool) {
+/// The page buttons to show around `page` (from 1): at most seven, 0 for a gap.
+fn page_buttons(page: u32, pages: u32) -> Vec<i32> {
+    if pages <= 7 {
+        return (1..=pages as i32).collect();
+    }
+    let (p, last) = (page as i32, pages as i32);
+    if p <= 4 {
+        vec![1, 2, 3, 4, 5, 0, last]
+    } else if p >= last - 3 {
+        vec![1, 0, last - 4, last - 3, last - 2, last - 1, last]
+    } else {
+        vec![1, 0, p - 1, p, p + 1, 0, last]
+    }
+}
+
+fn run_search(app: &Arc<App>, ui: &AppWindow, page: u32) {
     let d = Discover::get(ui);
     if d.get_section() == UPDATES {
         return;
     }
     let f = filters(ui);
     d.set_filtered(f.game_version.is_some() || f.loader.is_some() || !f.categories.is_empty());
-    let (gen, offset) = st(|s| {
-        if !append {
-            s.gen += 1;
-        }
-        s.loading_more = append;
-        (s.gen, if append { s.raw.len() as u32 } else { 0 })
+    let gen = st(|s| {
+        s.gen += 1;
+        s.page = page;
+        s.gen
     });
-    if append {
-        d.set_loading_more(true);
-    } else if hits().row_count() == 0 {
+    let offset = page * PAGE;
+    d.set_page_loading(true);
+    if hits().row_count() == 0 {
         d.set_state("loading".into());
     } else {
-        d.set_results_line("Searching…".into());
+        d.set_results_line(if page > 0 { format!("Loading page {}…", page + 1) } else { "Searching…".into() }.into());
     }
     let app2 = app.clone();
     let app3 = app.clone();
@@ -590,16 +604,12 @@ fn run_search(app: &Arc<App>, ui: &AppWindow, append: bool) {
             return;
         }
         let d = Discover::get(ui);
-        st(|s| s.loading_more = false);
-        d.set_loading_more(false);
+        d.set_page_loading(false);
         match result {
             Ok(resp) => {
                 let model = hits();
-                if !append {
-                    model.set_vec(Vec::new());
-                    st(|s| s.raw.clear());
-                    d.set_scroll_reset(d.get_scroll_reset() + 1);
-                }
+                model.set_vec(Vec::new());
+                d.set_scroll_reset(d.get_scroll_reset() + 1);
                 let pack = d.get_section() == 1;
                 let new: Vec<SearchHit> = resp.hits;
                 ST.with(|s| {
@@ -611,13 +621,17 @@ fn run_search(app: &Arc<App>, ui: &AppWindow, append: bool) {
                     }
                 });
                 let total = resp.total_hits;
-                let count = st(|s| {
-                    s.raw.extend(new.iter().cloned());
-                    s.total = total;
-                    s.raw.len()
-                });
-                d.set_more((count as u32) < total && !new.is_empty());
-                d.set_results_line(format!("{} {}", group_digits(total as u64), if total == 1 { "project" } else { "projects" }).into());
+                let count = new.len();
+                st(|s| s.raw = new.clone());
+                let pages = total.div_ceil(PAGE).max(1);
+                d.set_page(page as i32 + 1);
+                d.set_pages(pages as i32);
+                d.set_page_list(ModelRc::new(VecModel::from(page_buttons(page + 1, pages))));
+                let mut line = format!("{} {}", group_digits(total as u64), if total == 1 { "project" } else { "projects" });
+                if pages > 1 {
+                    line += &format!(" · page {} of {}", group_digits(page as u64 + 1), group_digits(pages as u64));
+                }
+                d.set_results_line(line.into());
                 d.set_state(if count == 0 { "empty" } else { "ok" }.into());
                 for h in new {
                     let Some(url) = h.icon_url.filter(|u| !u.is_empty()) else { continue };
@@ -634,14 +648,10 @@ fn run_search(app: &Arc<App>, ui: &AppWindow, append: bool) {
                 }
             }
             Err(e) => {
-                if append {
-                    ctx::toast(ui, "error", "Couldn't load more results", &ctx::err(&e));
-                } else {
-                    d.set_error(ctx::err(&e).into());
-                    d.set_state("error".into());
-                    hits().set_vec(Vec::new());
-                    st(|s| s.raw.clear());
-                }
+                d.set_error(ctx::err(&e).into());
+                d.set_state("error".into());
+                hits().set_vec(Vec::new());
+                st(|s| s.raw.clear());
             }
         }
     });
@@ -693,7 +703,7 @@ fn set_section(app: &Arc<App>, ui: &AppWindow, section: i32) {
     apply_target_filters(ui);
     hits().set_vec(Vec::new());
     st(|s| s.raw.clear());
-    run_search(app, ui, false);
+    run_search(app, ui, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1266,7 +1276,7 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             } else if first {
                 apply_target_filters(ui);
                 set_categories(ui);
-                run_search(&app, ui, false);
+                run_search(&app, ui, 0);
             } else if Discover::get(ui).get_section() == UPDATES {
                 load_updates(&app, ui);
             }
@@ -1294,14 +1304,14 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         TIMER.with(|t| {
             t.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(300), move || {
                 if let Some(ui) = weak.upgrade() {
-                    run_search(&a, &ui, false);
+                    run_search(&a, &ui, 0);
                 }
             })
         });
     });
-    on!(on_set_sort, |app, ui, _i: i32| { run_search(app, ui, false) });
-    on!(on_set_game_version, |app, ui, _i: i32| { run_search(app, ui, false) });
-    on!(on_set_loader, |app, ui, _i: i32| { run_search(app, ui, false) });
+    on!(on_set_sort, |app, ui, _i: i32| { run_search(app, ui, 0) });
+    on!(on_set_game_version, |app, ui, _i: i32| { run_search(app, ui, 0) });
+    on!(on_set_loader, |app, ui, _i: i32| { run_search(app, ui, 0) });
     on!(on_toggle_category, |app, ui, i: i32| {
         st(|s| {
             if let Some(name) = s.cats_shown.get(i as usize).cloned() {
@@ -1313,12 +1323,12 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             }
         });
         set_categories(ui);
-        run_search(app, ui, false);
+        run_search(app, ui, 0);
     });
     on!(on_clear_categories, |app, ui| {
         st(|s| s.cats_on.clear());
         set_categories(ui);
-        run_search(app, ui, false);
+        run_search(app, ui, 0);
     });
     on!(on_reset_filters, |app, ui| {
         st(|s| s.cats_on.clear());
@@ -1326,14 +1336,14 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         let d = Discover::get(ui);
         d.set_game_version(0);
         d.set_loader(0);
-        run_search(app, ui, false);
+        run_search(app, ui, 0);
     });
-    on!(on_load_more, |app, ui| {
-        if !st(|s| s.loading_more) && st(|s| (s.raw.len() as u32) < s.total) {
-            run_search(app, ui, true);
+    on!(on_go_page, |app, ui, page: i32| {
+        if page >= 1 && page <= Discover::get(ui).get_pages() {
+            run_search(app, ui, page as u32 - 1);
         }
     });
-    on!(on_retry, |app, ui| { run_search(app, ui, false) });
+    on!(on_retry, |app, ui| { run_search(app, ui, st(|s| s.page)) });
     on!(on_open, |app, ui, i: i32| {
         let Some(h) = st(|s| s.raw.get(i as usize).cloned()) else { return };
         let head = hits().row_data(i as usize).unwrap_or_default();
@@ -1404,6 +1414,18 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_around_the_current_one() {
+        assert_eq!(page_buttons(1, 1), [1]);
+        assert_eq!(page_buttons(3, 7), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(page_buttons(1, 90), [1, 2, 3, 4, 5, 0, 90]);
+        assert_eq!(page_buttons(5, 90), [1, 0, 4, 5, 6, 0, 90]);
+        assert_eq!(page_buttons(88, 90), [1, 0, 86, 87, 88, 89, 90]);
+        for p in 1..=90 {
+            assert!(page_buttons(p, 90).contains(&(p as i32)));
+        }
+    }
 
     #[test]
     fn markdown_reads_simply() {

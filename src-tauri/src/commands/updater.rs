@@ -201,7 +201,8 @@ pub fn app_relaunch(app: AppHandle) {
 //
 // The native app has no Tauri updater plugin, so it reads the same public `latest.json` feeds
 // itself, downloads this platform's installer from the public GitHub release (no token), checks it
-// against the SHA-256 digest GitHub publishes for the asset, and runs it only when the player says so.
+// against the SHA-256 digest GitHub publishes for the asset and against the release signature (the
+// same key and rules as the updater plugin), and runs it only when the player says so.
 
 /// A newer launcher found by [`native_check`].
 #[derive(Debug, Clone, Serialize)]
@@ -215,6 +216,9 @@ pub struct NativeUpdate {
     pub downgrade: bool,
     /// This platform's installer, as the feed lists it (a GitHub release asset URL).
     pub asset_url: String,
+    /// The installer's signature, from the feed.
+    #[serde(skip)]
+    pub signature: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -231,6 +235,28 @@ struct Feed {
 #[derive(serde::Deserialize)]
 struct FeedPlatform {
     url: String,
+    #[serde(default)]
+    signature: String,
+}
+
+/// Is this installer signed with Orbit's release key, for exactly this version? The key is the one in
+/// tauri.conf.json; the version is part of what's signed, so an old installer can't pass as a new one.
+fn check_signature(installer: &[u8], signature: &str, version: &str) -> std::result::Result<(), String> {
+    use base64::Engine;
+    let text = |b64: &str| {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| e.to_string())?;
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    };
+    let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).map_err(|e| e.to_string())?;
+    let key = conf.pointer("/plugins/updater/pubkey").and_then(|v| v.as_str()).ok_or("no release key")?;
+    let key = minisign_verify::PublicKey::decode(&text(key)?).map_err(|e| e.to_string())?;
+    let signature = minisign_verify::Signature::decode(&text(signature)?).map_err(|e| e.to_string())?;
+    key.verify(installer, &signature, true).map_err(|e| e.to_string())?;
+    let signed_for = signature.trusted_comment().split('\t').find_map(|part| part.strip_prefix("version:"));
+    if signed_for != Some(version) {
+        return Err(format!("signed for version {signed_for:?}, not {version}"));
+    }
+    Ok(())
 }
 
 /// The feed's keys for this platform, the installer kind first (as the updater plugin picks them).
@@ -273,7 +299,7 @@ async fn native_feed(state: &AppState, feed: &str, current: &str, any_other_vers
         return Ok(None);
     }
     // Still being published: no build for this platform yet.
-    let Some(asset_url) = platform_keys().iter().find_map(|k| feed.platforms.get(k)).map(|p| p.url.clone()) else {
+    let Some((asset_url, signature)) = platform_keys().iter().find_map(|k| feed.platforms.get(k)).map(|p| (p.url.clone(), p.signature.clone())) else {
         log::info!("updater: {} has no build for this platform yet", feed.version);
         return Ok(None);
     };
@@ -285,6 +311,7 @@ async fn native_feed(state: &AppState, feed: &str, current: &str, any_other_vers
         notes: feed.notes,
         pub_date: feed.pub_date,
         asset_url,
+        signature,
     }))
 }
 
@@ -356,7 +383,7 @@ pub async fn native_download(
     // Already downloaded and intact: nothing to do.
     if dest.is_file() {
         if let Ok(bytes) = std::fs::read(&dest) {
-            if format!("{:x}", Sha256::digest(&bytes)) == expected {
+            if format!("{:x}", Sha256::digest(&bytes)) == expected && check_signature(&bytes, &update.signature, &update.version).is_ok() {
                 progress(asset.size, Some(asset.size));
                 return Ok(dest);
             }
@@ -388,6 +415,11 @@ pub async fn native_download(
     if format!("{:x}", hasher.finalize()) != expected {
         let _ = std::fs::remove_file(&part);
         return Err(LauncherError::msg("The download was damaged. Try again."));
+    }
+    if let Err(why) = check_signature(&std::fs::read(&part)?, &update.signature, &update.version) {
+        log::error!("updater: {} has a bad signature: {why}", asset.name);
+        let _ = std::fs::remove_file(&part);
+        return Err(LauncherError::msg("This update isn't signed by Orbit, so it wasn't installed."));
     }
     let _ = std::fs::remove_file(&dest);
     std::fs::rename(&part, &dest)?;
@@ -444,6 +476,23 @@ pub fn native_open_url(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against the real beta feed: the published installer passes; a changed one, or the same one
+    /// offered as another version, doesn't. Needs the network: `cargo test --lib -- --ignored signature`.
+    #[tokio::test]
+    #[ignore]
+    async fn published_signature_is_checked() {
+        let http = reqwest::Client::builder().user_agent(crate::USER_AGENT).build().unwrap();
+        let feed: Feed = http.get(BETA_FEED).send().await.unwrap().json().await.unwrap();
+        let p = &feed.platforms["windows-x86_64"];
+        let mut bytes = http.get(&p.url).header("Accept", "application/octet-stream").send().await.unwrap().bytes().await.unwrap().to_vec();
+        assert!(bytes.len() > 1_000_000);
+        check_signature(&bytes, &p.signature, &feed.version).unwrap();
+        assert!(check_signature(&bytes, &p.signature, "9.9.9").is_err());
+        assert!(check_signature(&bytes, "", &feed.version).is_err());
+        bytes[1000] ^= 1;
+        assert!(check_signature(&bytes, &p.signature, &feed.version).is_err());
+    }
 
     #[test]
     fn native_update_urls_are_checked() {

@@ -2,6 +2,7 @@
 // cosmetics), the wardrobe beside it, and the latest news in a carousel at the bottom left.
 import { Theme, World, Icon, Glass, Button, IconButton, TabStrip, Scroll } from "theme.slint";
 import { Nav } from "shell.slint";
+import { Party } from "party.slint";
 import { News } from "news.slint";
 
 export struct CosmeticItem { id: string, name: string, icon: image, owned: bool, worn: bool, limited: bool }
@@ -164,7 +165,8 @@ export component NewsCarousel inherits Glass {
     property <int> count: min(5, News.entries.length);
     property <int> at: 0;
     property <bool> hovered: ta.has-hover || prev.has-hover || next.has-hover;
-    visible: count > 0;
+    // a call takes this corner
+    visible: count > 0 && !Party.active && Party.invites.length == 0;
     Timer { interval: 8s; running: root.count > 1 && !root.hovered; triggered => { root.at = mod(root.at + 1, root.count); } }
     ta := TouchArea { clicked => { Nav.show("news"); } mouse-cursor: pointer; }
     for e[i] in News.entries: VerticalLayout {

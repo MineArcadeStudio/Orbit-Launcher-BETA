@@ -1,6 +1,6 @@
 [package]
 name = "orbit-launcher"
-version = "0.6.11"
+version = "0.7.0-beta.1"
 description = "Orbit Launcher - a Minecraft launcher with Orbit Client built in"
 authors = ["Orbit Launcher"]
 edition = "2021"
@@ -73,6 +73,11 @@ url = "2.5.8"
 base64 = "0.22"
 # Party Chat: seals voice packets for the Orbit relay.
 aes-gcm = "0.10"
+# End-to-end encrypted friend messages (core/sealed.rs), with aes-gcm.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+# The native app checks an update's signature itself (the same key and format as the Tauri updater).
+minisign-verify = "0.3"
 
 [profile.release]
 codegen-units = 1

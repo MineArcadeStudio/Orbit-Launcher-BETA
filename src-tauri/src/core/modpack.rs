@@ -456,7 +456,7 @@ pub fn export(
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            !EXPORT_SKIP_DIRS.contains(&name.as_ref())
+            !EXPORT_SKIP_DIRS.contains(&name.as_ref()) && !is_private(e.path(), game_dir)
         })
     {
         let entry = match entry {
@@ -512,6 +512,31 @@ const EXPORT_SKIP_DIRS: [&str; 7] = [
     "natives",
     "backups",
 ];
+
+/// The player's own things, which never go into a pack others download: worlds, servers and chat history, and
+/// the launcher's and Orbit Client's records of them.
+const EXPORT_PRIVATE: [&str; 14] = [
+    "saves",
+    "servers.dat",
+    "servers.dat_old",
+    "instance.json",
+    "command_history.txt",
+    "usercache.json",
+    "usernamecache.json",
+    "realms_persistence.json",
+    "launcher_profiles.json",
+    "launcher_accounts.json",
+    "accounts.json",
+    "hs_err_pid.log",
+    "replay_recordings",
+    "config/orbitclient/global.json",
+];
+
+fn is_private(path: &Path, game_dir: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(game_dir) else { return false };
+    let relative = relative.to_string_lossy().replace('\\', "/").to_lowercase();
+    EXPORT_PRIVATE.contains(&relative.as_str())
+}
 
 /// Game-dir relative path → Modrinth CDN URL for every tracked file that was
 /// installed from Modrinth and can be re-downloaded from it.
@@ -785,6 +810,11 @@ mod tests {
             ("config/a.toml", "x"),
             ("backups/world.zip", "backup"),
             ("logs/latest.log", "log"),
+            ("saves/Home/level.dat", "world"),
+            ("servers.dat", "servers"),
+            ("instance.json", "settings"),
+            ("config/orbitclient/global.json", "waypoints"),
+            ("config/saves/kept.toml", "a mod's own folder"),
         ] {
             let file = game.join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -823,7 +853,7 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            vec![INDEX_FILE, "overrides/config/a.toml", "overrides/mods/cf.jar"]
+            vec![INDEX_FILE, "overrides/config/a.toml", "overrides/config/saves/kept.toml", "overrides/mods/cf.jar"]
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use orbit_launcher_lib::commands::{instance as inst, launch, social};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, VecModel};
 
-use crate::art;
 use crate::ctx::{self, ago, image_of, loader_label, App};
+use crate::pictures::{self, Source};
 use crate::{AppWindow, Create, Door, Inst, Lobby, VerItem, WorldItem};
 
 pub const ORBIT_ID: &str = "__orbit-client";
@@ -24,7 +24,7 @@ pub struct InstRow {
     pub sub: String,
     pub running: bool,
     pub placeholder: bool,
-    pub tags: Vec<String>,
+    pub pictures: Source,
 }
 
 static SELECTED: Mutex<Option<String>> = Mutex::new(None);
@@ -33,6 +33,7 @@ static LAUNCHING: Mutex<bool> = Mutex::new(false);
 
 thread_local! {
     static REDRAW: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static REPAINT: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     static ADVENT: RefCell<Option<Rc<dyn Fn(Option<serde_json::Value>, Option<String>)>>> = const { RefCell::new(None) };
 }
 
@@ -84,6 +85,12 @@ async fn load_rows(state: &orbit_launcher_lib::state::AppState) -> Vec<InstRow> 
     let mut list = inst::instance_list_with(state).await;
     list.sort_by(|a, b| b.last_played.cmp(&a.last_played).then(a.name.cmp(&b.name)));
     let orbit = list.iter().position(|i| i.tags.iter().any(|t| t == "orbit-client"));
+    let mut folders = HashMap::new();
+    for i in &list {
+        if let Ok(instance) = inst::instance_get_with(state, i.id.clone()).await {
+            folders.insert(i.id.clone(), orbit_launcher_lib::core::instance::game_dir(&state.paths, &instance));
+        }
+    }
     let to_row = |i: &orbit_launcher_lib::core::launch::InstanceSummary| {
         let loader = loader_label(&i.loader);
         let mut sub = format!("{} {}", loader, i.game_version);
@@ -101,7 +108,7 @@ async fn load_rows(state: &orbit_launcher_lib::state::AppState) -> Vec<InstRow> 
             sub,
             running: running.contains(&i.id),
             placeholder: false,
-            tags: i.tags.clone(),
+            pictures: Source::new(i.icon.clone(), &folders.get(&i.id).cloned().unwrap_or_default(), i.tags.iter().any(|t| t == "orbit-client")),
         }
     };
     let mut rows = Vec::new();
@@ -115,20 +122,11 @@ async fn load_rows(state: &orbit_launcher_lib::state::AppState) -> Vec<InstRow> 
             sub: "Fabric 1.21.11 · not installed".into(),
             running: false,
             placeholder: true,
-            tags: vec!["orbit-client".into()],
+            pictures: Source { orbit: true, stamp: "orbit".into(), ..Default::default() },
         }),
     }
     rows.extend(list.iter().map(to_row));
     rows
-}
-
-/// The planet kind an instance shows: Orbit Client is the ringed gas giant; others pick from their id.
-/// The one picked on the instance page wins.
-fn planet_kind(app: &App, row: &InstRow) -> String {
-    crate::instance_page::planet_kind_of(app, &row.id)
-        .or_else(|| row.tags.iter().find_map(|t| t.strip_prefix("planet:").map(String::from)))
-        .filter(|k| art::PLANET_KINDS.contains(&k.as_str()))
-        .unwrap_or_else(|| if row.tags.iter().any(|t| t == "orbit-client") { "gas".into() } else { art::planet_kind_for(&row.id).into() })
 }
 
 pub fn init(app: &Arc<App>, ui: &AppWindow) {
@@ -142,8 +140,8 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     lobby.set_instances(ModelRc::from(instances_model.clone()));
     let versions_model = Rc::new(VecModel::<VerItem>::default());
     lobby.set_versions(ModelRc::from(versions_model.clone()));
-    // Art is drawn once per instance and kept.
-    let art_cache: Rc<RefCell<HashMap<String, (Image, Image)>>> = Rc::default();
+    // The pictures on screen, as pictures::changes() counts them.
+    let shown = Rc::new(std::cell::Cell::new(0u64));
 
     // Reads instances on the runtime (disk), then draws on the UI thread. Overlapping refreshes
     // are skipped so a slow disk never queues work up.
@@ -160,34 +158,50 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             *ROWS.lock().unwrap() = rows.clone();
             let selected = selected().map(|r| r.id).unwrap_or_default();
             let index = rows.iter().position(|r| r.id == selected).unwrap_or(0);
-            let mut fresh = false;
+            for r in &rows {
+                let id = r.id.clone();
+                pictures::want(&app, &r.id, &r.pictures, move |ui| {
+                    crate::instance_page::picture_changed(ui, &id);
+                    REPAINT.with(|f| {
+                        if let Some(f) = f.borrow().clone() {
+                            f();
+                        }
+                    });
+                });
+            }
+            let fresh = shown.replace(pictures::changes()) != pictures::changes();
             let items: Vec<Inst> = rows
                 .iter()
                 .map(|r| {
-                    let kind = planet_kind(&app, r);
-                    let (art, planet) = art_cache
-                        .borrow_mut()
-                        .entry(format!("{}|{}", r.id, kind))
-                        .or_insert_with(|| {
-                            fresh = true;
-                            (image_of(&art::scene(&r.id, &r.name, &r.tags, 300, 180)), image_of(&art::planet(&r.id, &kind, 96)))
-                        })
-                        .clone();
+                    let p = pictures::get(&r.id);
                     Inst {
                         id: r.id.clone().into(),
                         name: r.name.clone().into(),
                         sub: r.sub.clone().into(),
                         version: r.version.clone().into(),
                         loader: format!("{} {}", r.loader, r.version).into(),
-                        art,
-                        planet,
+                        has_art: p.cover.is_some(),
+                        art: p.cover.unwrap_or_default(),
+                        has_icon: p.icon.is_some(),
+                        icon: p.icon.unwrap_or_default(),
+                        letter: r.pictures.letter(&r.name).into(),
                         running: r.running,
                         placeholder: r.placeholder,
                     }
                 })
                 .collect();
             if fresh || !unchanged || instances_model.row_count() == 0 {
-                instances_model.set_vec(items);
+                // same list: only touch the rows that changed, so hovering a card isn't interrupted
+                let same = instances_model.row_count() == items.len() && instances_model.iter().zip(&items).all(|(a, b)| a.id == b.id);
+                if same {
+                    for (i, item) in items.into_iter().enumerate() {
+                        if instances_model.row_data(i).as_ref() != Some(&item) {
+                            instances_model.set_row_data(i, item);
+                        }
+                    }
+                } else {
+                    instances_model.set_vec(items);
+                }
             }
             // One entry per loader + version, each pointing at the newest instance that plays it.
             let mut seen = Vec::new();
@@ -214,6 +228,13 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     };
     // First draw happens before the window shows, so it reads synchronously.
     draw(app.block(load_rows(&app.state)));
+    REPAINT.with(|r| {
+        let draw = draw.clone();
+        *r.borrow_mut() = Some(Rc::new(move || {
+            let rows = ROWS.lock().unwrap().clone();
+            draw(rows);
+        }));
+    });
     let redraw: Rc<dyn Fn()> = {
         let app = app.clone();
         Rc::new(move || {

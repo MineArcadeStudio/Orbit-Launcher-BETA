@@ -3,8 +3,9 @@
 //! What's been seen, the cached feed and the onboarding flag live in `<data>/native-news.json`.
 
 mod feed;
-mod onboarding;
+pub mod onboarding;
 mod updates;
+pub mod whats_new;
 
 use std::cell::RefCell;
 use std::rc::Rc;

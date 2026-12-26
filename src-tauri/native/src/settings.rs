@@ -9,14 +9,17 @@ use std::sync::Arc;
 use orbit_launcher_lib::commands::{instance as inst, java, skin, system};
 use orbit_launcher_lib::core::config::Settings;
 use orbit_launcher_lib::core::skin::SkinVariant;
-use slint::{ComponentHandle, Global, Image, ModelRc, VecModel};
+use slint::{ComponentHandle, Global, Image, ModelRc, SharedString, VecModel};
 
 use crate::ctx::{self, App};
+use crate::friends::voice::{self, VoicePrefs};
 use crate::{AppWindow, FolderRow, JavaRow, PickItem, PoolRow, Prefs, Theme};
 
 const JAVA_MAJORS: [u32; 5] = [8, 16, 17, 21, 25];
 
 thread_local! {
+    /// What the voice chat lists show.
+    static DEVICES: RefCell<voice::Devices> = RefCell::new(voice::Devices::default());
     static APP: RefCell<Option<Arc<App>>> = const { RefCell::new(None) };
     /// Text fields save a moment after the last key, not on every key.
     static TEXT_TIMER: slint::Timer = slint::Timer::default();
@@ -45,8 +48,63 @@ fn native_prefs_path(app: &App) -> std::path::PathBuf {
     app.state.paths.root.join("native-settings.json")
 }
 
+fn native_json(app: &App) -> serde_json::Value {
+    std::fs::read(native_prefs_path(app))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Settings > Voice chat.
+pub fn voice_prefs(app: &App) -> VoicePrefs {
+    let json = native_json(app);
+    let device = |k: &str| json["voice"][k].as_str().map(str::to_string);
+    VoicePrefs { input: device("input"), output: device("output"), noise: json["voice"]["noise"].as_bool().unwrap_or(true) }
+}
+
+fn change_voice(ui: &AppWindow, app: &App, edit: impl FnOnce(&mut VoicePrefs)) {
+    let mut prefs = voice_prefs(app);
+    edit(&mut prefs);
+    let mut json = native_json(app);
+    json["voice"] = serde_json::json!({ "input": prefs.input, "output": prefs.output, "noise": prefs.noise });
+    if let Err(e) = std::fs::write(native_prefs_path(app), serde_json::to_vec_pretty(&json).unwrap_or_default()) {
+        ctx::toast(ui, "error", "Couldn't save that setting", &ctx::err(e));
+    }
+    crate::friends::party::set_voice_prefs(prefs);
+}
+
+/// The microphones and speakers plugged in right now, with the chosen ones picked.
+fn load_voice(app: &Arc<App>) {
+    app.spawn(async { tokio::task::spawn_blocking(voice::devices).await.unwrap_or_default() }, |ui, found| {
+        let Some(app) = the_app() else { return };
+        let prefs = voice_prefs(&app);
+        let p = Prefs::get(ui);
+        // Row 0 is Windows' default; a chosen device that isn't plugged in gets a row of its own at the end.
+        let rows = |list: &[(String, String)], default: &str, chosen: &Option<String>| {
+            let mut names = vec![if default.is_empty() { "Default".to_string() } else { format!("Default ({default})") }];
+            names.extend(list.iter().map(|(_, name)| name.clone()));
+            let at = match chosen {
+                None => 0,
+                Some(id) => list.iter().position(|(i, _)| i == id).map(|i| i + 1).unwrap_or_else(|| {
+                    names.push("Not plugged in (using the default)".into());
+                    names.len() - 1
+                }),
+            };
+            (ModelRc::new(VecModel::from(names.into_iter().map(SharedString::from).collect::<Vec<_>>())), at as i32)
+        };
+        let (names, at) = rows(&found.inputs, &found.default_input, &prefs.input);
+        p.set_microphones(names);
+        p.set_microphone(at);
+        let (names, at) = rows(&found.outputs, &found.default_output, &prefs.output);
+        p.set_speakers(names);
+        p.set_speaker(at);
+        DEVICES.with(|d| *d.borrow_mut() = found);
+    });
+}
+
 fn load_native(app: &App) -> NativePrefs {
-    let json: serde_json::Value = std::fs::read(native_prefs_path(app)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let json = native_json(app);
     let flag = |k: &str| json.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
     let gpu = match json.get("gpu").and_then(|v| v.as_str()) {
         Some("dedicated") => Some(true),
@@ -57,7 +115,10 @@ fn load_native(app: &App) -> NativePrefs {
 }
 
 fn save_native(app: &App, prefs: NativePrefs) -> std::io::Result<()> {
-    let mut json = serde_json::json!({ "reduceMotion": prefs.reduce_motion, "reduceTransparency": prefs.reduce_transparency });
+    // The voice chat settings live in the same file.
+    let mut json = native_json(app);
+    json["reduceMotion"] = prefs.reduce_motion.into();
+    json["reduceTransparency"] = prefs.reduce_transparency.into();
     if let Some(dedicated) = prefs.gpu {
         json["gpu"] = (if dedicated { "dedicated" } else { "integrated" }).into();
     }
@@ -65,7 +126,7 @@ fn save_native(app: &App, prefs: NativePrefs) -> std::io::Result<()> {
 }
 
 /// Save the graphics choice (1 the card, 0 built-in); says whether it differs from what's running now.
-fn set_gpu(ui: &AppWindow, app: &App, dedicated: bool) -> bool {
+pub fn set_gpu(ui: &AppWindow, app: &App, dedicated: bool) -> bool {
     let mut native = load_native(app);
     native.gpu = Some(dedicated);
     if let Err(e) = save_native(app, native) {
@@ -109,6 +170,7 @@ fn show(ui: &AppWindow, app: &App) {
     p.set_reduce_motion(native.reduce_motion);
     p.set_reduce_transparency(native.reduce_transparency);
     p.set_gpu(native.gpu.unwrap_or(true) as i32);
+    p.set_noise(voice_prefs(app).noise);
     p.set_loaded(true);
 }
 
@@ -169,6 +231,7 @@ fn set_bool(ui: &AppWindow, app: &Arc<App>, key: &str, v: bool) {
                 ctx::toast(ui, "error", "Couldn't save that setting", &ctx::err(e));
             }
         }
+        "noise" => change_voice(ui, app, |p| p.noise = v),
         _ => log::warn!("settings: unknown toggle {key}"),
     }
 }
@@ -206,6 +269,18 @@ fn set_number(ui: &AppWindow, app: &Arc<App>, key: &str, v: f32) {
                     Prefs::get(ui).set_skin_file_preview(ctx::image_of(&skin_front(&ctx::decode(&bytes), v as i32 == 1)));
                 }
             }
+        }
+        "microphone" | "speaker" => {
+            let input = key == "microphone";
+            let row = v as usize;
+            let id = DEVICES.with(|d| {
+                let d = d.borrow();
+                let list = if input { &d.inputs } else { &d.outputs };
+                if row > list.len() { None } else { Some(row.checked_sub(1).map(|i| list[i].0.clone())) }
+            });
+            // The "not plugged in" row is what's already chosen.
+            let Some(id) = id else { return };
+            change_voice(ui, app, |p| if input { p.input = id } else { p.output = id });
         }
         "gpu" => _ = set_gpu(ui, app, v >= 0.5),
         "mem-min" => _ = change(ui, app, |s| s.default_memory_min = (v.round() as u32).clamp(256, s.default_memory_max)),
@@ -576,6 +651,7 @@ fn open_section(app: &Arc<App>, section: &str) {
             }
         }
         "game" => load_pools(&ui, app),
+        "voice" => load_voice(app),
         "skin" => load_skin(app),
         "accounts" => crate::account::refresh(app),
         _ => {}
@@ -597,12 +673,16 @@ fn find_graphics(app: &Arc<App>) {
                 return;
             };
             log::info!("graphics: integrated {:?}, dedicated {:?}", gpus.integrated, gpus.dedicated);
-            p.set_gpu_integrated(gpus.integrated.into());
-            p.set_gpu_dedicated(gpus.dedicated.into());
+            let plain = |name: String| name.replace("(R)", "").replace("(TM)", "").replace("(C)", "");
+            p.set_gpu_integrated(plain(gpus.integrated).into());
+            p.set_gpu_dedicated(plain(gpus.dedicated).into());
             p.set_gpu_choice(true);
             let Some(app) = the_app() else { return };
             if load_native(&app).gpu.is_none() {
-                p.set_gpu_ask_open(true);
+                if !crate::news::onboarding::add_graphics(ui) {
+                    // After the intro and what's new.
+                    crate::intro::then(ui, |ui| crate::news::whats_new::then(ui, |ui| Prefs::get(ui).set_gpu_ask_open(true)));
+                }
             }
         },
     );

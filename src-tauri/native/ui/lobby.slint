@@ -1,11 +1,12 @@
 // The Play page: a lobby over the world (instance, version, Play), and your instances below it.
 // Scrolling down slides the lobby away and blurs the world, like leaving a game lobby.
-import { Theme, World, Icon, Glass, Solid, Button, RoundButton, Spinner, Scroll, Sheet } from "theme.slint";
+import { Theme, World, Icon, Glass, Solid, Button, RoundButton, Spinner, Scroll, Sheet, InstIcon } from "theme.slint";
 import { Wardrobe, PlayerView, WardrobePanel, NewsCarousel } from "wardrobe.slint";
 import { Nav, Progress } from "shell.slint";
+import { Party } from "party.slint";
 
-// art: the instance's landscape tile; planet: its round planet (Orbit's look for instances).
-export struct Inst { id: string, name: string, sub: string, version: string, loader: string, art: image, planet: image, running: bool, placeholder: bool }
+// art: its newest screenshot; icon: its modpack's icon or one the player picked; letter: shown without one.
+export struct Inst { id: string, name: string, sub: string, version: string, loader: string, art: image, has-art: bool, icon: image, has-icon: bool, letter: string, running: bool, placeholder: bool }
 export struct VerItem { label: string, trail: string, index: int }
 export struct Door { day: int, state: string, sprite: image, name: string }
 // A world from any instance, for joining it straight from the Play page.
@@ -146,7 +147,7 @@ component InstanceMenu inherits Glass {
             background: i == Lobby.selected ? #ffffff.with-alpha(0.14) : mta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
             HorizontalLayout {
                 padding: 8px; spacing: 12px;
-                Image { width: 40px; source: inst.planet; image-fit: contain; }
+                InstIcon { width: 40px; height: 40px; icon: inst.icon; has-icon: inst.has-icon; letter: inst.letter; }
                 VerticalLayout {
                     alignment: center; horizontal-stretch: 1;
                     Text { text: inst.name; color: Theme.text; font-size: 14px; font-weight: 600; overflow: elide; }
@@ -304,6 +305,10 @@ export component LobbyPage inherits Rectangle {
             animate x { duration: Theme.slow; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
         }
 
+        // a call in the bottom-left corner goes above the bar when there's no room beside it
+        property <length> call-lift: root.section == 0 && bar.x < 348px ? 102px : 0px;
+        changed call-lift => { Party.lift = self.call-lift; }
+        init => { Party.lift = self.call-lift; }
         bar := Glass {
             height: 68px;
             width: bar-row.preferred-width + 12px;
@@ -319,11 +324,9 @@ export component LobbyPage inherits Rectangle {
                     min-width: ih.preferred-width;
                     ih := HorizontalLayout {
                         padding-left: 6px; padding-right: 14px; spacing: 10px; alignment: start;
-                        Image {
-                            width: 44px; height: 44px; y: 6px; source: Lobby.instances[Lobby.selected].planet; image-fit: contain;
-                            transform-rotation: ita.has-hover || root.menu == "instance" ? -14deg : 0deg;
-                            transform-scale: (ita.has-hover ? 1.1 : 1) * 100%;
-                            animate transform-rotation { duration: Theme.slow; easing: ease-out-back; }
+                        InstIcon {
+                            width: 44px; height: 44px; y: 6px;
+                            icon: Lobby.instances[Lobby.selected].icon; has-icon: Lobby.instances[Lobby.selected].has-icon; letter: Lobby.instances[Lobby.selected].letter;
                         }
                         VerticalLayout {
                             alignment: center;
@@ -488,10 +491,13 @@ export component LobbyPage inherits Rectangle {
             Rectangle { height: 12px; }
             // The shelf scrolls sideways (trackpad sideways, Shift + wheel, or the arrows);
             // a plain wheel always goes up and down between the lobby and here.
+            Rectangle {
+            height: 236px;
             shelf := Rectangle {
-                height: 236px;
+                // a little bigger than its place, so a lifted card and the chosen one's frame aren't cut off
+                x: -14px; y: -12px; width: parent.width + 14px; height: 254px;
                 clip: true;
-                property <length> content: Lobby.instances.length * 316px + 16px;
+                property <length> content: Lobby.instances.length * 316px + 28px;
                 property <length> max-off: max(0px, self.content - self.width);
                 property <length> off: 0px;
                 property <length> shown-off: clamp(self.off, 0px, self.max-off);
@@ -505,37 +511,46 @@ export component LobbyPage inherits Rectangle {
                 }
                 if shelf.shown-off > 1px: EdgeFade { z: 4; x: 0; height: parent.height; }
                 if shelf.shown-off < shelf.max-off - 1px: EdgeFade { z: 4; right: true; x: round((parent.width - self.width) / 1phx) * 1phx; height: parent.height; }
-                if shelf.shown-off > 1px: RoundButton { z: 5; x: 8px; y: 76px; icon: "left"; clicked => { shelf.off = max(0px, shelf.shown-off - 632px); } }
-                if shelf.shown-off < shelf.max-off - 1px: RoundButton { z: 5; x: shelf.width - 42px; y: 76px; icon: "right"; clicked => { shelf.off = min(shelf.max-off, shelf.shown-off + 632px); } }
+                if shelf.shown-off > 1px: RoundButton { z: 5; x: 22px; y: 88px; icon: "left"; clicked => { shelf.off = max(0px, shelf.shown-off - 632px); } }
+                if shelf.shown-off < shelf.max-off - 1px: RoundButton { z: 5; x: shelf.width - 42px; y: 88px; icon: "right"; clicked => { shelf.off = min(shelf.max-off, shelf.shown-off + 632px); } }
                 for inst[i] in Lobby.instances: Rectangle {
                     // tiles arrive one after another when you scroll down to them
                     property <float> arrive: root.section == 1 ? 1 : 0;
                     animate arrive { duration: Theme.slow; delay: Theme.reduce-motion ? 0ms : min(i, 6) * 55ms; easing: ease-out-back; }
-                    x: 6px + i * 316px - shelf.shown-off; y: 6px + (1 - self.arrive) * 46px; width: 300px; height: 226px;
+                    x: 14px + i * 316px - shelf.shown-off; y: 18px + (1 - self.arrive) * 46px; width: 300px; height: 226px;
                     opacity: min(1, self.arrive * 1.3);
+                    // the picture and its Selected frame lift together
                     Rectangle {
-                        x: 0; y: tta.has-hover ? -5px : 0px; width: 300px; height: 180px; border-radius: 20px; clip: true; background: #000000.with-alpha(0.3);
-                        drop-shadow-blur: tta.has-hover ? 34px : 22px; drop-shadow-color: #000000.with-alpha(tta.has-hover ? 0.55 : 0.4);
+                        x: 0; y: tta.has-hover ? -5px : 0px; width: 300px; height: 180px;
                         transform-scale: (tta.pressed ? 0.97 : tta.has-hover ? 1.025 : 1) * 100%;
-                        animate y, drop-shadow-blur { duration: Theme.spring; easing: ease-out-back; }
-                        Image { width: 100%; height: 100%; source: inst.art; image-fit: cover; image-rendering: pixelated; }
-                        if i == Lobby.selected || inst.running: Glass {
-                            x: 10px; y: 10px; height: 26px; width: badge.preferred-width + 22px;
-                            badge := HorizontalLayout {
-                                x: 9px; spacing: 6px; alignment: start;
-                                Icon { name: inst.running ? "play" : "check"; width: 13px; height: 13px; y: (parent.height - self.height) / 2; }
-                                Text { text: inst.running ? "Playing" : "Selected"; color: Theme.text; font-size: 12px; font-weight: 650; vertical-alignment: center; }
+                        animate y { duration: Theme.spring; easing: ease-out-back; }
+                        Rectangle {
+                            width: 100%; height: 100%; border-radius: 20px; clip: true; background: #2a2833;
+                            drop-shadow-blur: tta.has-hover ? 34px : 22px; drop-shadow-color: #000000.with-alpha(tta.has-hover ? 0.55 : 0.4);
+                            animate drop-shadow-blur { duration: Theme.spring; easing: ease-out-back; }
+                            if inst.has-art: Image { width: 100%; height: 100%; source: inst.art; image-fit: cover; }
+                            if !inst.has-art: InstIcon {
+                                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 76px; height: 76px;
+                                icon: inst.icon; has-icon: inst.has-icon; letter: inst.letter;
+                            }
+                            if i == Lobby.selected || inst.running: Glass {
+                                x: 10px; y: 10px; height: 26px; width: badge.preferred-width + 22px;
+                                badge := HorizontalLayout {
+                                    x: 9px; spacing: 6px; alignment: start;
+                                    Icon { name: inst.running ? "play" : "check"; width: 13px; height: 13px; y: (parent.height - self.height) / 2; }
+                                    Text { text: inst.running ? "Playing" : "Selected"; color: Theme.text; font-size: 12px; font-weight: 650; vertical-alignment: center; }
+                                }
+                            }
+                            if !inst.placeholder: Rectangle {
+                                x: parent.width - 44px; y: 10px; width: 34px; height: 34px;
+                                opacity: tta.has-hover ? 1 : 0;
+                                animate opacity { duration: Theme.quick; }
+                                RoundButton { icon: "edit"; clicked => { Nav.open-instance(inst.id); } }
                             }
                         }
-                        if !inst.placeholder: Rectangle {
-                            x: parent.width - 44px; y: 10px; width: 34px; height: 34px;
-                            opacity: tta.has-hover ? 1 : 0;
-                            animate opacity { duration: Theme.quick; }
-                            RoundButton { icon: "edit"; clicked => { Nav.open-instance(inst.id); } }
+                        if i == Lobby.selected: Rectangle {
+                            x: -5px; y: -5px; width: 310px; height: 190px; border-radius: 25px; border-width: 3px; border-color: white;
                         }
-                    }
-                    if i == Lobby.selected: Rectangle {
-                        x: -5px; y: -5px; width: 310px; height: 190px; border-radius: 24px; border-width: 3px; border-color: white;
                     }
                     Text { x: 0; y: 192px; text: inst.name; color: Theme.text; font-size: 15px; font-weight: 650; width: 300px; overflow: elide; }
                     Text { x: 0; y: 212px; text: inst.sub; color: Theme.dim; font-size: 12.5px; width: 300px; overflow: elide; }
@@ -545,6 +560,7 @@ export component LobbyPage inherits Rectangle {
                         double-clicked => { Lobby.select(i); Lobby.play(); }
                     }
                 }
+            }
             }
             Rectangle { height: 18px; }
             HorizontalLayout {

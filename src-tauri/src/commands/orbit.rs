@@ -346,18 +346,23 @@ async fn update_jar_from(host: &Host, state: &AppState, id: &str, release: &Rele
         return Ok(None);
     }
 
+    // Checked before the old jar is touched: a jar that can't be verified is never installed.
+    let expected = asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .ok_or_else(|| LauncherError::msg("The Orbit Client release has no checksum, so it wasn't installed."))?;
+
     // A leftover file of the same name (an interrupted update) would be taken as done.
     let _ = std::fs::remove_file(&dest);
     let spec = DownloadSpec::new(asset.browser_download_url.clone(), &dest)
         .with_size(asset.size)
         .with_label("Orbit Client");
     download_many(state.http.clone(), vec![spec], 1, "install", state.sink(host)).await?;
-    if let Some(expected) = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) {
-        let actual = format!("{:x}", Sha256::digest(std::fs::read(&dest)?));
-        if !actual.eq_ignore_ascii_case(expected) {
-            let _ = std::fs::remove_file(&dest);
-            return Err(LauncherError::msg("The Orbit Client download was corrupted. Try again."));
-        }
+    let actual = format!("{:x}", Sha256::digest(std::fs::read(&dest)?));
+    if !actual.eq_ignore_ascii_case(expected) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(LauncherError::msg("The Orbit Client download was corrupted. Try again."));
     }
 
     // Older jars go, so only one Orbit Client is ever loaded.

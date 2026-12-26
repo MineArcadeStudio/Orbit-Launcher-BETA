@@ -258,6 +258,21 @@ export component Solid inherits Rectangle {
 }
 
 // A small spinning arc.
+// An instance's own icon (its modpack's, or one the player picked), or a plain tile with a letter.
+export component InstIcon inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <string> letter;
+    border-radius: self.width * 0.24;
+    clip: true;
+    background: has-icon ? transparent : #ffffff.with-alpha(0.12);
+    if root.has-icon: Image { width: 100%; height: 100%; source: root.icon; image-fit: cover; }
+    if !root.has-icon: Text {
+        width: 100%; height: 100%; text: root.letter; color: Theme.text; font-size: root.width * 0.44; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
 export component Spinner inherits Rectangle {
     in property <color> tint: Theme.text;
     width: 16px;
@@ -440,14 +455,15 @@ export component Segmented inherits Rectangle {
         padding: 3px;
         spacing: 2px;
         for o[i] in root.options: Rectangle {
-            border-radius: 15px;
             min-width: t.preferred-width + 26px;
-            background: i == root.current ? #ffffff.with-alpha(0.16) : sta.has-hover ? #ffffff.with-alpha(0.06) : transparent;
-            animate background { duration: Theme.quick; }
-            // the chosen pill pops in
+            // the chosen pill pops in; only the pill, since scaled text loses its edge
             property <float> s: i == root.current ? (sta.pressed ? 0.94 : 1) : 0.97;
             animate s { duration: Theme.spring; easing: ease-out-back; }
-            transform-scale: s * 100%;
+            Rectangle {
+                border-radius: 15px; transform-scale: parent.s * 100%;
+                background: i == root.current ? #ffffff.with-alpha(0.16) : sta.has-hover ? #ffffff.with-alpha(0.06) : transparent;
+                animate background { duration: Theme.quick; }
+            }
             t := Text { text: o; color: i == root.current ? Theme.text : Theme.dim; font-weight: 600; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
             sta := TouchArea { clicked => { root.current = i; root.changed(i); } mouse-cursor: pointer; }
         }
@@ -513,7 +529,7 @@ export component SettingRow inherits Rectangle {
     in property <string> description;
     in property <bool> first: false;
     min-height: root.description != "" ? 64px : 52px;
-    if !root.first: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: Theme.line; }
+    if !root.first: Rectangle { x: 16px; y: 0; width: parent.width - 32px; height: 1px; background: Theme.line; }
     HorizontalLayout {
         padding-left: 16px; padding-right: 16px; spacing: 16px;
         VerticalLayout {
@@ -529,7 +545,7 @@ export component SettingRow inherits Rectangle {
 export component Group inherits VerticalLayout {
     in property <string> title;
     spacing: 8px;
-    if root.title != "": HorizontalLayout { padding-left: 14px; Text { text: root.title; color: Theme.dim; font-size: 13.5px; font-weight: 650; } }
+    if root.title != "": HorizontalLayout { padding-left: 16px; Text { text: root.title; color: Theme.dim; font-size: 13.5px; font-weight: 650; } }
     Solid {
         border-radius: 20px;
         VerticalLayout { padding-top: 4px; padding-bottom: 4px; @children }
@@ -635,7 +651,7 @@ export component Scroll inherits Flickable {
     // frames since the glide arrived; the scrollbar stays up for a moment after
     property <int> rest: 999;
 
-    function glide-y(d: length) {
+    public function glide-y(d: length) {
         root.ty = clamp((root.gliding ? root.ty : root.content-y) + d, -root.max-y, 0px);
         if (!root.gliding) { root.tx = root.content-x; }
         if (Theme.reduce-motion) { root.content-y = root.ty; root.rest = 0; return; }

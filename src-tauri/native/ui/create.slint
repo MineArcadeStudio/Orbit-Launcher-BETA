@@ -3,7 +3,10 @@ import { Theme, Icon, Glass, Solid, Button, IconButton, TextField, Segmented, Sl
 import { Picker } from "discover.slint";
 
 // One instance another launcher has. ok: it can be imported as it is (its version is known).
-export struct ImportRow { id: string, name: string, sub: string, group: string, checked: bool, ok: bool, first: bool }
+export struct ImportRow { id: string, name: string, sub: string, group: string, checked: bool, ok: bool, first: bool, icon: image, has-icon: bool }
+
+// A launcher installed on this PC. count: how many of its instances can be imported.
+export struct LauncherCard { name: string, sub: string, count: int, checked: bool, icon: image, has-icon: bool }
 
 export global Create {
     callback new-instance();
@@ -13,10 +16,6 @@ export global Create {
     in-out property <bool> new-open;
     in-out property <string> name;
     in property <string> name-placeholder: "Named after the version";
-    // planets[0] is "pick for me"; the rest are the five kinds.
-    in property <[image]> planets;
-    in property <[string]> planet-names: ["Surprise me", "Gas giant", "Ice", "Lava", "Ocean", "Crystal"];
-    in-out property <int> planet: 0;
     in property <[string]> versions;
     in-out property <int> version: 0;
     // loading | ok | error
@@ -43,6 +42,9 @@ export global Create {
     // 0 other launchers, 1 a modpack file
     in-out property <int> import-tab: 0;
     in property <[ImportRow]> rows;
+    in property <[LauncherCard]> launchers;
+    // all of a launcher's instances at once
+    callback toggle-launcher(int);
     in property <bool> scanning;
     in property <string> scan-note;
     in property <int> picked;
@@ -87,29 +89,12 @@ component CheckBox inherits Rectangle {
 component NewInstanceSheet inherits Sheet {
     title: "New instance";
     sheet-width: 600px;
-    sheet-height: 640px;
+    sheet-height: 500px;
     close => { if (!Create.busy) { Create.close-new(); } }
     VerticalLayout {
         spacing: 6px; vertical-stretch: 0;
         Label { text: "Name"; }
         TextField { text <=> Create.name; placeholder: Create.name-placeholder; }
-    }
-    VerticalLayout {
-        spacing: 6px; vertical-stretch: 0;
-        Label { text: "Look"; }
-        HorizontalLayout {
-            spacing: 8px; alignment: start; height: 58px;
-            for p[i] in Create.planets: Rectangle {
-                width: 58px; height: 58px; border-radius: 29px;
-                background: i == Create.planet ? #ffffff.with-alpha(0.16) : pta.has-hover ? #ffffff.with-alpha(0.08) : transparent;
-                border-width: i == Create.planet ? 1.5px : 0px; border-color: #ffffff.with-alpha(0.7);
-                animate background { duration: Theme.quick; }
-                if i > 0: Image { x: 5px; y: 5px; width: 48px; height: 48px; source: p; image-fit: contain; }
-                if i == 0: Icon { name: "star"; width: 20px; height: 20px; x: 19px; y: 19px; stroke: Theme.dim; }
-                pta := TouchArea { clicked => { Create.planet = i; } mouse-cursor: pointer; }
-            }
-            Text { text: Create.planet-names[Create.planet]; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
-        }
     }
     HorizontalLayout {
         spacing: 12px; vertical-stretch: 0;
@@ -194,8 +179,8 @@ component ImportSheet inherits Sheet {
         vertical-stretch: 1; border-radius: 20px;
         if Create.scanning: EmptyState { loading: true; title: "Looking for other launchers"; }
         if !Create.scanning && Create.rows.length == 0: EmptyState {
-            icon: "folder"; title: "No other launchers found";
-            body: "Prism, MultiMC, CurseForge, the Modrinth App and the Minecraft Launcher are checked. Browse for a launcher's folder or one instance folder instead.";
+            icon: "folder"; title: "Nothing to import here";
+            body: "Orbit can bring instances from Prism, MultiMC, CurseForge, the Modrinth App and the Minecraft Launcher when they're installed. You can also browse for a folder.";
         }
         if !Create.scanning && Create.rows.length > 0: Scroll {
             max-height: 100000px;
@@ -203,7 +188,11 @@ component ImportSheet inherits Sheet {
             il := VerticalLayout {
                 padding: 8px; spacing: 2px;
                 for r[i] in Create.rows: VerticalLayout {
-                    if r.first: HorizontalLayout { padding-left: 10px; height: 32px; Text { text: r.group; color: Theme.dim; font-size: 12.5px; font-weight: 650; vertical-alignment: center; } }
+                    if r.first: HorizontalLayout {
+                        padding-left: 10px; height: 44px; spacing: 10px;
+                        if r.has-icon: Image { source: r.icon; width: 26px; height: 26px; y: 9px; image-fit: contain; }
+                        Text { text: r.group; color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
                     Rectangle {
                         height: 54px; border-radius: 14px;
                         background: rta.has-hover && r.ok ? #ffffff.with-alpha(0.06) : transparent;
