@@ -247,6 +247,11 @@ pub fn open_url_with(url: &str) -> Result<()> {
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| crate::error::LauncherError::msg(e.to_string()))
 }
 
+/// Where the system says downloads go.
+pub fn downloads_dir() -> Option<std::path::PathBuf> {
+    dirs::download_dir()
+}
+
 /// [`report_collect`] without Tauri.
 pub async fn report_collect_with(state: &AppState, id: Option<String>) -> Result<LogReport> {
     let instance = match id.as_deref() {

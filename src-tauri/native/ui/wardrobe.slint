@@ -19,6 +19,8 @@ export global Wardrobe {
     in property <string> worn-name;
     in property <bool> signed-in;
     in property <bool> loading;
+    // asking the server again what you own
+    in property <bool> checking;
     in property <string> status;
     in property <int> owned-count;
     in-out property <string> hover-name;
@@ -33,6 +35,7 @@ export global Wardrobe {
     callback set-slot(int);
     callback set-color(int);
     callback sign-in();
+    callback recheck();
 }
 
 // Your player, turning gently; drag to spin them round.
@@ -102,6 +105,25 @@ export component WardrobePanel inherits Glass {
             height: 30px;
             Text { text: "Wardrobe"; font-size: 17px; font-weight: 700; color: Theme.text; vertical-alignment: center; font-family: Theme.display; }
             Rectangle { }
+            // claimed something on the website: ask the server again
+            if Wardrobe.signed-in: rc := Rectangle {
+                property <bool> busy: Wardrobe.checking || Wardrobe.loading;
+                width: rcl.preferred-width + 20px;
+                rcl := HorizontalLayout {
+                    x: 10px; width: self.preferred-width; spacing: 6px;
+                    Icon { name: "refresh"; width: 15px; height: 15px; y: 7.5px; stroke: rct.has-hover && !rc.busy ? Theme.text : Theme.dim; }
+                    Text {
+                        text: rc.busy ? "Checking…" : "Recheck";
+                        font-size: 12.5px; font-weight: 600; vertical-alignment: center;
+                        color: rct.has-hover && !rc.busy ? Theme.text : Theme.dim;
+                    }
+                }
+                rct := TouchArea {
+                    enabled: !rc.busy;
+                    mouse-cursor: rc.busy ? default : pointer;
+                    clicked => { Wardrobe.recheck(); }
+                }
+            }
             IconButton { icon: "x"; y: 0px; clicked => { root.close(); } }
         }
         TabStrip {

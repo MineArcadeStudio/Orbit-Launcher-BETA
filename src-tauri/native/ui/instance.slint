@@ -2,6 +2,7 @@
 // Logs and Settings. Opened with Nav.open-instance(id); Back returns to Nav.back-page.
 import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, Segmented, TabStrip, Slider, Spinner, SettingRow, Group, EmptyState, Sheet, Scroll, InstIcon } from "theme.slint";
 import { Nav } from "shell.slint";
+import { Missing } from "missing.slint";
 import { ListView } from "std-widgets.slint";
 
 // header: true rows are section titles inside the list ("Mods 12").
@@ -306,6 +307,14 @@ component ContentTab inherits Rectangle {
             VerticalLayout { alignment: center; IconButton { icon: "refresh"; clicked => { InstPage.refresh-content(); } } }
             Btn { text: "Add files"; icon: "upload"; busy: InstPage.importing; clicked => { InstPage.add-files(); } }
             Btn { text: "Add content"; icon: "compass"; primary: true; clicked => { InstPage.add-content(); } }
+        }
+        if Missing.page-left > 0: HorizontalLayout {
+            spacing: 12px; height: 38px; padding-left: 10px;
+            Text {
+                text: Missing.page-left == 1 ? "1 file of this modpack still has to come from CurseForge's website." : Missing.page-left + " files of this modpack still have to come from CurseForge's website.";
+                color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+            }
+            Btn { text: "Get them"; clicked => { Missing.finish-page(); } }
         }
         if InstPage.content-state == "loading": EmptyState { loading: true; title: "Looking through this instance…"; vertical-stretch: 1; }
         if InstPage.content-state == "error": EmptyState {

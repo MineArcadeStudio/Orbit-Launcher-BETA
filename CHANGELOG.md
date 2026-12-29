@@ -4,6 +4,18 @@ What changed in each Orbit Launcher release. The release build copies the sectio
 version onto the GitHub release page (and the Discord announcement), so write it for players:
 what they will notice, then what was fixed. A release without a section here does not build.
 
+## v0.7.0-beta.3
+
+**Modpacks install their mods for you, and the launcher no longer crashes when you close it.**
+
+- **Complete modpacks.** Packs like Better MC used to leave out mods that you then had to find and add yourself. Orbit now
+  gets every file that launchers are allowed to download. Packs you already have get theirs the next time you press Play.
+- **The last few files.** Some authors only allow downloads from the CurseForge website. Orbit lists those files, opens their
+  pages for you, and adds each one to the pack when your browser has downloaded it.
+- **Recheck in the Wardrobe.** Claimed a cosmetic on the website? Press Recheck and it shows up without restarting Orbit.
+- **No more crash on closing.** Orbit crashed in the background almost every time you closed it. It now closes cleanly.
+- **CurseForge names and icons stay.** Mods from CurseForge no longer lose their name and icon after a restart.
+
 ## v0.7.0-beta.2
 
 **The intro now plays every time you open Orbit.**

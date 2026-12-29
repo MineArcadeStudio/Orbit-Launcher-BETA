@@ -753,11 +753,49 @@ fn cf_file_to_version(f: &CfFile, project_id: &str) -> modrinth::Version {
     }
 }
 
-/// Extra HTTP headers required to fetch a CurseForge-hosted file.
-///
-/// The file CDN has started requiring the API key (announced July 2026);
-/// sending it everywhere on those hosts is harmless where enforcement isn't
-/// live yet and future-proof where it is.
+/// The same file on CurseForge's other file server, for when the first one can't deliver. CurseForge's
+/// API links to `edge`, which passes downloads on to `mediafilez`; in December 2026 `edge` answered 404 for
+/// everything while `mediafilez` kept working. Only ever for a link the API gave out.
+pub fn fallback_urls(url: &str) -> Vec<String> {
+    const EDGE: &str = "https://edge.forgecdn.net/";
+    const MEDIA: &str = "https://mediafilez.forgecdn.net/";
+    if let Some(rest) = url.strip_prefix(EDGE) {
+        vec![format!("{MEDIA}{rest}")]
+    } else if let Some(rest) = url.strip_prefix(MEDIA) {
+        vec![format!("{EDGE}{rest}")]
+    } else {
+        vec![]
+    }
+}
+
+/// The file id in a link to a CurseForge download page (`…/<project>/download/<id>` or `…/files/<id>`).
+pub fn file_id_in(url: &str) -> Option<i64> {
+    let url = ::url::Url::parse(url).ok()?;
+    if url.scheme() != "https" || !matches!(url.host_str(), Some("www.curseforge.com" | "curseforge.com")) {
+        return None;
+    }
+    let parts: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+    let at = parts.iter().position(|p| *p == "download" || *p == "files")?;
+    parts.get(at + 1)?.parse().ok().filter(|id| *id > 0)
+}
+
+/// The CurseForge page that downloads one file in the browser.
+pub fn download_page(project: &modrinth::Project, version_id: &str) -> Option<String> {
+    let (mod_id, file_id) = modrinth_version_to_cf(version_id)?;
+    let section = match project.project_type.as_str() {
+        "resourcepack" => "texture-packs",
+        "shader" => "shaders",
+        "datapack" => "data-packs",
+        _ => "mc-mods",
+    };
+    let plain = !project.slug.is_empty() && project.slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    Some(if plain {
+        format!("https://www.curseforge.com/minecraft/{section}/{}/download/{file_id}", project.slug)
+    } else {
+        format!("https://www.curseforge.com/projects/{mod_id}")
+    })
+}
+
 /// A CurseForge file must come from CurseForge's own servers and with a checksum, so a changed answer can't slip
 /// another download in.
 pub fn check_file(title: &str, url: &str, sha1: Option<&str>) -> Result<()> {
@@ -772,6 +810,11 @@ pub fn check_file(title: &str, url: &str, sha1: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Extra HTTP headers required to fetch a CurseForge-hosted file.
+///
+/// The file CDN has started requiring the API key (announced July 2026);
+/// sending it everywhere on those hosts is harmless where enforcement isn't
+/// live yet and future-proof where it is.
 pub fn download_headers(url: &str) -> Vec<(String, String)> {
     if let Ok(parsed) = ::url::Url::parse(url) {
         let host = parsed.host_str().unwrap_or("");
@@ -868,6 +911,25 @@ mod tests {
         assert_eq!(headers[0].0, "x-api-key");
 
         assert!(download_headers("https://cdn.modrinth.com/data/x.jar").is_empty());
+    }
+
+    #[test]
+    fn the_other_file_server_is_tried_too() {
+        let edge = "https://edge.forgecdn.net/files/1/2/x%20y.jar";
+        let media = "https://mediafilez.forgecdn.net/files/1/2/x%20y.jar";
+        assert_eq!(fallback_urls(edge), [media]);
+        assert_eq!(fallback_urls(media), [edge]);
+        assert!(fallback_urls("https://cdn.modrinth.com/x.jar").is_empty());
+        assert!(fallback_urls("").is_empty());
+    }
+
+    #[test]
+    fn download_pages_point_at_the_file() {
+        let project = |kind: &str, slug: &str| modrinth::Project { project_type: kind.into(), slug: slug.into(), ..Default::default() };
+        assert_eq!(download_page(&project("mod", "structory"), "cf:636540:5351581").unwrap(), "https://www.curseforge.com/minecraft/mc-mods/structory/download/5351581");
+        assert_eq!(download_page(&project("resourcepack", "stay-clear"), "cf:1:6612027").unwrap(), "https://www.curseforge.com/minecraft/texture-packs/stay-clear/download/6612027");
+        assert_eq!(download_page(&project("mod", "a/../b"), "cf:7:8").unwrap(), "https://www.curseforge.com/projects/7");
+        assert!(download_page(&project("mod", "x"), "abc").is_none());
     }
 
     #[test]

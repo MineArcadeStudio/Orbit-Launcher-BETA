@@ -45,6 +45,17 @@ pub async fn launch_with(
         ensure_loader(host, state, &id).await?;
         crate::commands::orbit::prepare_other_launch(host, state, &id).await;
     }
+    // Files the instance's pack left out (a pack installed before Orbit fetched them, or offline).
+    if !state.is_running(&id).await {
+        let before = state.instances.read().await.get(&id)?.left_out_fetched;
+        match crate::commands::modrinth::fetch_left_out_with(host, state, &id).await {
+            Ok(instance) if !before && !instance.missing_files.is_empty() => {
+                host.emit("pack://missing", serde_json::json!({ "instanceId": id, "count": instance.missing_files.len() }));
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("instance {id}: couldn't fetch the files its pack left out: {error}"),
+        }
+    }
     // FPS mods (Settings > General > Automatic FPS boost); the Orbit Client instance gets them too.
     if !state.is_running(&id).await {
         crate::commands::performance::prepare_launch(host, state, &id).await;

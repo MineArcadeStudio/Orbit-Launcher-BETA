@@ -15,6 +15,7 @@ mod instance_page;
 mod intro;
 mod launchers;
 mod lobby;
+mod missing;
 mod news;
 mod pictures;
 mod settings;
@@ -121,7 +122,7 @@ fn main() {
         let _ = emit_weak.upgrade_in_event_loop(move |ui| ctx::fire_event(&ui, &event, &payload));
     });
 
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime")));
     let host = {
         let _guard = rt.enter();
         match orbit_launcher_lib::native_host(paths, emit) {
@@ -193,6 +194,7 @@ fn main() {
     discover::init(&app, &ui);
     instance_page::init(&app, &ui);
     create::init(&app, &ui);
+    missing::init(&app, &ui);
     news::init(&app, &ui);
     wardrobe::init(&app, &ui);
 

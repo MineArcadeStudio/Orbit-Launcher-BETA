@@ -396,6 +396,8 @@ fn load_content(app: &Arc<App>, ui: &AppWindow, quiet: bool) {
     if !quiet || p.get_content_state() != "ready" {
         p.set_content_state("loading".into());
     }
+    let missing = app.block(inst::instance_get_with(&app.state, id.clone())).map(|i| i.missing_files.len()).unwrap_or(0);
+    crate::missing::show_on_page(ui, missing);
     let app2 = app.clone();
     app.spawn(async move { inst::instance_content_with(&app2.state, id).await.map_err(ctx::err) }, {
         let app = app.clone();
@@ -422,6 +424,18 @@ fn load_content(app: &Arc<App>, ui: &AppWindow, quiet: bool) {
             }
         }
     });
+}
+
+/// The instance whose page is open, if one is.
+pub fn open_id() -> Option<String> {
+    page(|pg| pg.instance.as_ref().map(|i| i.id.clone()))
+}
+
+/// Files were added to an instance somewhere else: reload its list if its page is open.
+pub fn content_changed(app: &Arc<App>, ui: &AppWindow, id: &str) {
+    if Nav::get(ui).get_page() == "instance" && open_id().as_deref() == Some(id) {
+        load_content(app, ui, true);
+    }
 }
 
 fn draw_content(ui: &AppWindow) {
@@ -607,7 +621,7 @@ fn add_files(app: &Arc<App>, ui: &AppWindow) {
 }
 
 /// Native dialogs sit over the launcher window.
-fn with_parent(ui: &AppWindow, dialog: rfd::AsyncFileDialog) -> Option<rfd::AsyncFileDialog> {
+pub fn with_parent(ui: &AppWindow, dialog: rfd::AsyncFileDialog) -> Option<rfd::AsyncFileDialog> {
     use slint::winit_030::WinitWindowAccessor;
     let mut slot = Some(dialog);
     ui.window().with_winit_window(|w| {

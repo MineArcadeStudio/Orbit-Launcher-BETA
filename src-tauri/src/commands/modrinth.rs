@@ -12,7 +12,7 @@ use tauri::{AppHandle, State};
 use crate::api::curseforge::CurseForgeClient;
 use crate::api::modrinth::{ModrinthClient, Project, ResolvedFile, SearchFilters, SearchResponse, Tag, Version};
 use crate::core::download::{download_many, DownloadSpec, Progress, ProgressSink};
-use crate::core::instance::{content_dir, game_dir, Instance, InstalledProject, LoaderKind};
+use crate::core::instance::{content_dir, game_dir, Instance, InstalledProject, LoaderKind, MissingFile};
 use crate::core::path_security::{destination_is_within, is_safe_archive_path, is_safe_filename};
 use crate::core::{cfpack, modpack};
 use crate::core::{java, minecraft::loader};
@@ -278,6 +278,7 @@ async fn install_resolved(
             check_modrinth_file(file)?;
         } else {
             crate::api::curseforge::check_file(&file.title, &file.url, file.sha1.as_deref())?;
+            spec = spec.with_fallback_urls(crate::api::curseforge::fallback_urls(&file.url));
         }
         if let Some(sha512) = &file.sha512 {
             spec = spec.with_sha512(sha512.clone());
@@ -591,6 +592,7 @@ pub async fn modrinth_install_modpack_with(
         crate::api::curseforge::check_file(&file.title, &file.url, file.sha1.as_deref())?;
         let mut spec = DownloadSpec::new(file.url.clone(), &pack_path)
             .with_size(file.size)
+            .with_fallback_urls(crate::api::curseforge::fallback_urls(&file.url))
             .with_label("modpack");
         if let Some(sha1) = file.sha1.clone().filter(|s| !s.is_empty()) {
             spec = spec.with_sha1(sha1);
@@ -722,7 +724,7 @@ pub async fn modrinth_install_modpack_with(
         store.instances.push(instance.clone());
         store.persist(&state.paths, &instance.id)?;
     }
-    Ok(instance)
+    Ok(with_left_out(host, state, instance).await)
 }
 
 /// The folder of an instance being created. A failed install removes it
@@ -817,6 +819,7 @@ pub(crate) async fn install_cf_pack_with(
         let concurrency = state.settings.read().await.concurrent_downloads;
         cfpack::install(
             &state.http,
+            &state.modrinth_base().await,
             &manifest,
             &pack_path,
             &dir,
@@ -826,7 +829,7 @@ pub(crate) async fn install_cf_pack_with(
         .await
     }
     .await;
-    let cfpack::CfInstall { records: mut projects, skipped } = new_dir.keep_if_ok(installed)?;
+    let cfpack::CfInstall { records: mut projects, skipped, missing } = new_dir.keep_if_ok(installed)?;
 
     // cfpack::install ends with a placeholder pack record; replace it with the
     // API-backed one when we know the pack's real ids, so update checks work.
@@ -842,6 +845,7 @@ pub(crate) async fn install_cf_pack_with(
         }
     }
     instance.installed_projects = projects;
+    instance.missing_files = missing;
 
     state
         .seed_server_list(&crate::core::instance::game_dir(&state.paths, &instance))
@@ -860,6 +864,93 @@ pub(crate) async fn install_cf_pack_with(
 // ---------------------------------------------------------------------------
 // Updates
 // ---------------------------------------------------------------------------
+
+/// Fetch the files an instance's Modrinth pack had to leave out ([`cfpack::left_out`]), once. Does nothing for
+/// instances without such a pack. Returns the instance as it is afterwards; what only CurseForge's website
+/// hands out is in its `missing_files`.
+pub async fn fetch_left_out_with(host: &Host, state: &AppState, id: &str) -> Result<Instance> {
+    let instance = state.instances.read().await.get(id)?.clone();
+    if instance.left_out_fetched {
+        return Ok(instance);
+    }
+    let dir = game_dir(&state.paths, &instance);
+    let files = cfpack::left_out(&dir);
+    if files.is_empty() {
+        return Ok(instance);
+    }
+    log::info!("{id}: fetching {} files its pack left out", files.len());
+    let concurrency = state.settings.read().await.concurrent_downloads;
+    let done = cfpack::fetch_files(&state.http, &state.modrinth_base().await, &files, &dir, concurrency, state.sink(host)).await?;
+    log::info!("{id}: got {}, {} left to get by hand", done.records.len(), done.missing.len());
+
+    let mut store = state.instances.write().await;
+    let entry = store.get_mut(id)?;
+    for record in done.records {
+        entry.installed_projects.retain(|p| p.project_id != record.project_id);
+        entry.installed_projects.push(record);
+    }
+    for file in done.missing {
+        if !entry.missing_files.contains(&file) {
+            entry.missing_files.push(file);
+        }
+    }
+    entry.left_out_fetched = true;
+    let mut instance = entry.clone();
+    store.persist(&state.paths, id)?;
+    instance.skipped_files = done.skipped;
+    Ok(instance)
+}
+
+/// [`fetch_left_out_with`] at the end of an install: the pack is there and playable without them, so a failure
+/// doesn't undo it. It's tried again when the instance is next played.
+async fn with_left_out(host: &Host, state: &AppState, instance: Instance) -> Instance {
+    match fetch_left_out_with(host, state, &instance.id).await {
+        Ok(instance) => instance,
+        Err(error) => {
+            log::warn!("{}: couldn't fetch the files its pack left out: {error}", instance.id);
+            instance
+        }
+    }
+}
+
+/// Look for an instance's [missing files](Instance::missing_files) in `folder` (where the browser saves
+/// downloads) and in the instance itself, and put the ones that arrived in place. Returns what is still missing.
+pub async fn missing_files_collect_with(state: &AppState, id: &str, folder: Option<PathBuf>) -> Result<Vec<MissingFile>> {
+    let instance = state.instances.read().await.get(id)?.clone();
+    if instance.missing_files.is_empty() {
+        return Ok(vec![]);
+    }
+    let root = game_dir(&state.paths, &instance);
+    let wanted = instance.missing_files;
+    let placed = tokio::task::spawn_blocking(move || cfpack::place_missing(&root, &wanted, folder.as_deref()))
+        .await
+        .map_err(|e| LauncherError::msg(format!("looking for downloads failed: {e}")))?;
+
+    let mut store = state.instances.write().await;
+    let entry = store.get_mut(id)?;
+    let mut changed = false;
+    for (file, name) in placed {
+        // Gone already when two looks overlapped.
+        let Some(at) = entry.missing_files.iter().position(|m| *m == file) else { continue };
+        entry.missing_files.remove(at);
+        entry.installed_projects.retain(|p| p.project_id != file.project_id);
+        entry.installed_projects.push(InstalledProject {
+            project_id: file.project_id,
+            version_id: file.version_id,
+            title: file.title,
+            icon_url: file.icon_url,
+            project_type: file.project_type,
+            files: vec![name],
+            installed_at: Some(chrono::Utc::now().to_rfc3339()),
+        });
+        changed = true;
+    }
+    let left = entry.missing_files.clone();
+    if changed {
+        store.persist(&state.paths, id)?;
+    }
+    Ok(left)
+}
 
 /// An available update for one installed project.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1181,7 +1272,7 @@ pub async fn modpack_import_with(host: &Host, state: &AppState, path: PathBuf, n
         store.instances.push(instance.clone());
         store.persist(&state.paths, &instance.id)?;
     }
-    Ok(instance)
+    Ok(with_left_out(host, state, instance).await)
 }
 
 #[cfg(test)]

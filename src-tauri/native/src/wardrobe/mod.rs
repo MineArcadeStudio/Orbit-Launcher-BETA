@@ -159,6 +159,8 @@ struct St {
     /// Bumped on every change; a save only goes out if nothing changed since.
     edits: u64,
     loaded_for: Option<String>,
+    /// The cosmetics server answered for this account, so `owned` and `worn` are what it said.
+    answered: bool,
     /// Bumped whenever the picture should change (outfit, skin, a drag); with the size, what was drawn last.
     ver: u64,
     drawn: Option<(u32, u32, u64)>,
@@ -394,6 +396,80 @@ struct Loaded {
     worn: Option<Value>,
 }
 
+/// What the account `uuid` owns, as the cosmetics server says now.
+async fn owned_now(state: &orbit_launcher_lib::state::AppState, uuid: &str) -> Result<Vec<String>, String> {
+    let v = social::cosmetic_claims_with(state).await.map_err(ctx::err)?;
+    let answered = v.get("uuid").and_then(Value::as_str).map(|u| u.replace('-', "").to_lowercase());
+    if answered.as_deref() != Some(uuid.replace('-', "").to_lowercase().as_str()) {
+        return Err("The cosmetics server answered for another account.".to_string());
+    }
+    Ok(v.get("cosmetics").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())
+}
+
+/// What Recheck says when it's done: the cosmetics that weren't yours before.
+fn recheck_line(before: &HashSet<String>, now: &HashSet<String>) -> String {
+    let new: Vec<&str> = data::data().cosmetics.iter().filter(|c| now.contains(&c.id) && !before.contains(&c.id)).map(|c| c.name.as_str()).collect();
+    match new.as_slice() {
+        [] => "Nothing new".to_string(),
+        [one] => format!("New: {one}"),
+        [one, two] => format!("New: {one} and {two}"),
+        more => format!("{} new cosmetics", more.len()),
+    }
+}
+
+/// Ask the cosmetics server again what you own, after claiming something on the website. What you
+/// had stays as it was when it can't answer, and so does what you wear.
+fn recheck(app: &Arc<App>) {
+    let Some(ui) = app.weak.upgrade() else { return };
+    let w = crate::Wardrobe::get(&ui);
+    if w.get_checking() || w.get_loading() {
+        return;
+    }
+    let Some((Some(uuid), answered)) = with(|st| (st.loaded_for.clone(), st.answered)) else { return };
+    if !answered {
+        // it never answered for this account, so there's an outfit to fetch too
+        load(app);
+        return;
+    }
+    w.set_checking(true);
+    w.set_status("Checking…".into());
+    let state = app.state.clone();
+    let asked = uuid.clone();
+    app.spawn(
+        async move { owned_now(&state, &asked).await },
+        move |ui, owned| {
+            let w = crate::Wardrobe::get(ui);
+            w.set_checking(false);
+            // signed in as someone else meanwhile
+            if with(|st| st.loaded_for.as_deref() == Some(uuid.as_str())) != Some(true) {
+                return;
+            }
+            let line = match owned {
+                Ok(owned) => {
+                    let now: HashSet<String> = owned.into_iter().collect();
+                    let d = data::data();
+                    let line = with(|st| {
+                        let line = recheck_line(&st.owned, &now);
+                        for worn in st.worn.iter_mut() {
+                            if worn.is_some_and(|(i, _)| !now.contains(&d.cosmetics[i].id)) {
+                                *worn = None;
+                            }
+                        }
+                        st.owned = now;
+                        line
+                    })
+                    .unwrap_or_default();
+                    w.set_owned_count(with(|st| st.owned.len() as i32).unwrap_or(0));
+                    show(ui);
+                    line
+                }
+                Err(e) => format!("Couldn't check: {e}"),
+            };
+            w.set_status(line.into());
+        },
+    );
+}
+
 /// Your skin, what you own and what you wear, for the account signed in now.
 fn load(app: &Arc<App>) {
     let Some(ui) = app.weak.upgrade() else { return };
@@ -412,13 +488,7 @@ fn load(app: &Arc<App>) {
                 Some(s) => Some(s),
                 None => ctx::fetch_image(&state.http, &format!("https://mc-heads.net/skin/{uuid}")).await,
             };
-            let owned = social::cosmetic_claims_with(&state).await.map_err(ctx::err).and_then(|v| {
-                let answered = v.get("uuid").and_then(Value::as_str).map(|u| u.replace('-', "").to_lowercase());
-                if answered.as_deref() != Some(uuid.replace('-', "").to_lowercase().as_str()) {
-                    return Err("The cosmetics server answered for another account.".to_string());
-                }
-                Ok(v.get("cosmetics").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())
-            });
+            let owned = owned_now(&state, &uuid).await;
             let account = orbit_launcher_lib::commands::auth::active_account(&state).await.ok();
             let worn = match account {
                 Some(account) => state
@@ -439,6 +509,7 @@ fn load(app: &Arc<App>) {
             with(|st| {
                 st.signed_in = l.uuid.is_some();
                 st.loaded_for = l.uuid.clone();
+                st.answered = l.owned.is_ok();
                 match l.skin {
                     Some(skin) => {
                         let skin = render::modern_skin(&skin);
@@ -591,6 +662,7 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             icons: vec![None; data::data().cosmetics.len()],
             edits: 0,
             loaded_for: None,
+            answered: false,
             ver: 0,
             drawn: None,
         })
@@ -713,6 +785,8 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         save_soon(&app2);
     });
     let app2 = app.clone();
+    w.on_recheck(move || recheck(&app2));
+    let app2 = app.clone();
     w.on_sign_in(move || crate::account::sign_in(&app2));
 
     // every cosmetic's picture, off the UI thread
@@ -741,4 +815,22 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             load(&app2);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recheck_names_only_what_is_new() {
+        let all = &data::data().cosmetics;
+        let set = |r: std::ops::Range<usize>| all[r].iter().map(|c| c.id.clone()).collect::<HashSet<String>>();
+        assert_eq!(recheck_line(&set(0..2), &set(0..2)), "Nothing new");
+        assert_eq!(recheck_line(&set(0..2), &set(0..1)), "Nothing new");
+        assert_eq!(recheck_line(&set(0..2), &set(0..3)), format!("New: {}", all[2].name));
+        assert_eq!(recheck_line(&set(0..0), &set(0..2)), format!("New: {} and {}", all[0].name, all[1].name));
+        assert_eq!(recheck_line(&set(0..1), &set(0..5)), "4 new cosmetics");
+        // a cosmetic this version doesn't know can't be shown, so it isn't announced
+        assert_eq!(recheck_line(&set(0..0), &HashSet::from(["from-the-future".to_string()])), "Nothing new");
+    }
 }

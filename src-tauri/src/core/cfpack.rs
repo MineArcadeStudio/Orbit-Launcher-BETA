@@ -11,20 +11,20 @@
 //!
 //! See <https://support.curseforge.com/en/support/solutions/articles/29000059189>.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::download::{download_each, DownloadSpec, Progress, ProgressSink};
-use super::instance::{content_dir, InstalledProject, LoaderKind};
+use super::instance::{content_dir, InstalledProject, LoaderKind, MissingFile};
 use super::modpack::ModpackPreview;
 use super::path_security::{
     destination_is_within, is_safe_archive_path, is_safe_filename,
 };
 use crate::api::curseforge::{self, CurseForgeClient};
-use crate::api::modrinth::{Project, Version};
+use crate::api::modrinth::{ModrinthClient, Project, Version};
 use crate::error::{LauncherError, Result};
 
 /// Ids per batch resolution request, comfortably under the API's limits.
@@ -201,19 +201,104 @@ pub struct CfInstall {
     /// The pack's mods that couldn't be installed and were left out, one line
     /// each for the player (name and CurseForge page).
     pub skipped: Vec<String>,
+    /// The left-out files the player can fetch from CurseForge's website.
+    pub missing: Vec<MissingFile>,
 }
 
 /// Install a CurseForge pack into an existing (already created) instance game
-/// directory: resolve every manifest entry through the API, download the mods,
-/// then apply the overrides folder.
-///
-/// A mod that can't be installed (CurseForge doesn't return it, its author
-/// disabled third-party downloads, or its download fails) is left out and
-/// listed in [`CfInstall::skipped`], so the rest of the pack still installs.
+/// directory: download its files, then apply the overrides folder.
 pub async fn install(
     http: &reqwest::Client,
+    modrinth_base: &str,
     manifest: &CfManifest,
     pack: &Path,
+    game_dir: &Path,
+    concurrency: usize,
+    sink: ProgressSink,
+) -> Result<CfInstall> {
+    let mut done = fetch_files(http, modrinth_base, &manifest.files, game_dir, concurrency, sink.clone()).await?;
+
+    // ---- extract overrides ------------------------------------------------
+    sink(Progress::new("extract", "Applying modpack overrides…"));
+    let pack = pack.to_path_buf();
+    let dest = game_dir.to_path_buf();
+    let overrides_dir = manifest.overrides.clone();
+    tokio::task::spawn_blocking(move || extract_overrides(&pack, &dest, &overrides_dir))
+        .await
+        .map_err(|e| LauncherError::msg(format!("override extraction failed: {e}")))??;
+
+    // The pack itself, so update checks and the content list know where the
+    // instance came from. The caller replaces this with the API-backed record
+    // when the pack has a real CurseForge project id.
+    done.records.push(InstalledProject {
+        project_id: String::new(),
+        version_id: manifest.version.clone(),
+        title: manifest.name.clone(),
+        icon_url: None,
+        project_type: "modpack".into(),
+        files: vec![],
+        installed_at: Some(chrono::Utc::now().to_rfc3339()),
+    });
+    Ok(done)
+}
+
+/// Where a Modrinth pack lists what it couldn't include (Modrinth only allows files that are on Modrinth,
+/// so Better MC and others name the rest here, for the Missing Mods Checker mod to ask the player for).
+const LEFT_OUT_LIST: &str = "config/missing_mods_checker.json";
+
+/// One entry of [`LEFT_OUT_LIST`].
+#[derive(Debug, Deserialize)]
+struct LeftOut {
+    #[serde(default)]
+    pattern: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    destination: String,
+}
+
+/// The files the pack in `game_dir` left out and that aren't there yet. The list comes with the pack, so
+/// only the CurseForge file ids are taken from it: where the files come from is up to CurseForge's API.
+pub fn left_out(game_dir: &Path) -> Vec<CfManifestFile> {
+    let list = game_dir.join(LEFT_OUT_LIST);
+    if !std::fs::metadata(&list).is_ok_and(|m| m.is_file() && m.len() < 1_000_000) {
+        return vec![];
+    }
+    let entries: Vec<LeftOut> = match std::fs::read(&list).map(|raw| serde_json::from_slice(&raw)) {
+        Ok(Ok(entries)) => entries,
+        _ => {
+            log::warn!("couldn't read {}", list.display());
+            return vec![];
+        }
+    };
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .filter(|e| {
+            // Already there, on or off?
+            let known = matches!(e.destination.as_str(), "mods" | "resourcepacks" | "shaderpacks" | "datapacks");
+            let there = known && is_safe_filename(&e.pattern) && {
+                let folder = game_dir.join(&e.destination);
+                folder.join(&e.pattern).exists() || folder.join(format!("{}.disabled", e.pattern)).exists()
+            };
+            !there
+        })
+        .filter_map(|e| curseforge::file_id_in(&e.url))
+        .filter(|id| seen.insert(*id))
+        .map(|file_id| CfManifestFile { project_id: 0, file_id, required: true })
+        .collect()
+}
+
+/// Download files by their CurseForge ids into the right folders of `game_dir`.
+///
+/// Authors can stop CurseForge from handing their files to other launchers. Many of them publish the very
+/// same file on Modrinth, so those come from there. What neither gives us (or what fails to download twice)
+/// is left out and listed in [`CfInstall::skipped`], so the rest of the pack still installs, and in
+/// [`CfInstall::missing`] when the player can fetch it from CurseForge's website.
+pub async fn fetch_files(
+    http: &reqwest::Client,
+    modrinth_base: &str,
+    files: &[CfManifestFile],
     game_dir: &Path,
     concurrency: usize,
     sink: ProgressSink,
@@ -222,24 +307,13 @@ pub async fn install(
 
     // ---- resolve every manifest file id -----------------------------------
     sink(Progress::new("modpack", "Resolving pack files…"));
-    let file_ids: Vec<i64> = manifest.files.iter().map(|f| f.file_id).collect();
+    let file_ids: Vec<i64> = files.iter().map(|f| f.file_id).collect();
     let mut versions: Vec<Version> = vec![];
-    let mut ok_chunks = 0usize;
     for chunk in file_ids.chunks(BATCH) {
-        match client.files_batch(chunk).await {
-            Ok(batch) => {
-                versions.extend(batch);
-                ok_chunks += 1;
-            }
-            // Files of a failed batch end up in the missing-files report below.
-            Err(error) => log::warn!("CurseForge file lookup failed: {error}"),
-        }
+        versions.extend(lookup(&client, chunk).await?);
     }
-    if ok_chunks == 0 && !file_ids.is_empty() {
-        return Err(LauncherError::msg(
-            "CurseForge didn't return any of the pack's files — check your connection and try again.",
-        ));
-    }
+
+    let on_modrinth = fill_from_modrinth(&ModrinthClient::new(http.clone(), modrinth_base), &mut versions).await;
 
     // Files published without an inline URL fall back to the download-url
     // endpoint, one lookup at a time (rare enough not to batch).
@@ -283,9 +357,12 @@ pub async fn install(
     // Files CurseForge didn't return, or returned without a usable download
     // (authors can disable third-party downloads), are skipped and named so the
     // player knows what's missing; the rest of the pack still installs.
-    let mut skipped: Vec<String> = missing_files(&manifest.files, &versions)
+    let unavailable = missing_files(files, &versions);
+    let mut skipped: Vec<String> = unavailable.iter().map(skipped_line).collect();
+    let mut missing: Vec<MissingFile> = unavailable
         .iter()
-        .map(skipped_line)
+        .filter_map(|f| versions.iter().find(|v| file_id(v) == Some(f.file_id)))
+        .filter_map(|v| fetch_by_hand(v, projects.get(&v.project_id)))
         .collect();
     for line in &skipped {
         log::warn!("Skipping CurseForge pack file that can't be downloaded: {line}");
@@ -320,10 +397,13 @@ pub async fn install(
         }
 
         let filename = file.filename.clone();
-        curseforge::check_file(&file.filename, &file.url, file.hashes.get("sha1").map(String::as_str))?;
         let mut spec = DownloadSpec::new(&file.url, folder.join(&filename))
             .with_size(file.size)
             .with_label(&file.filename);
+        if !on_modrinth.contains(&version.id) {
+            curseforge::check_file(&file.filename, &file.url, file.hashes.get("sha1").map(String::as_str))?;
+            spec = spec.with_fallback_urls(curseforge::fallback_urls(&file.url));
+        }
         if let Some(sha1) = file.hashes.get("sha1") {
             spec = spec.with_sha1(sha1.clone());
         }
@@ -347,7 +427,16 @@ pub async fn install(
 
     if !specs.is_empty() {
         let attempted = specs.len();
-        let (_, failed) = download_each(http.clone(), specs, concurrency, "modpack", sink.clone()).await;
+        let retry = specs.clone();
+        let (_, mut failed) = download_each(http.clone(), specs, concurrency, "modpack", sink.clone()).await;
+        // One hiccup among hundreds of downloads shouldn't cost the player a mod.
+        if !failed.is_empty() {
+            log::info!("{} of the pack's files failed; trying them again", failed.len());
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let again: HashSet<PathBuf> = failed.into_iter().map(|(dest, _)| dest).collect();
+            let specs = retry.into_iter().filter(|s| again.contains(&s.dest)).collect();
+            failed = download_each(http.clone(), specs, concurrency, "modpack", sink.clone()).await.1;
+        }
         // Nothing arrived: the connection is gone, not a few mods.
         if failed.len() == attempted {
             if let Some((_, error)) = failed.into_iter().next() {
@@ -366,6 +455,9 @@ pub async fn install(
                     let page = curseforge::modrinth_id_to_cf(&record.project_id)
                         .map(|id| format!(": https://www.curseforge.com/projects/{id}"))
                         .unwrap_or_default();
+                    if let Some(version) = versions.iter().find(|v| v.id == record.version_id) {
+                        missing.extend(fetch_by_hand(version, projects.get(&version.project_id)));
+                    }
                     skipped.push(format!("{} ({name}){page}", record.title));
                 } else {
                     skipped.push(name);
@@ -374,34 +466,155 @@ pub async fn install(
         }
     }
 
-    // ---- extract overrides ------------------------------------------------
-    sink(Progress::new("extract", "Applying modpack overrides…"));
-    let pack = pack.to_path_buf();
-    let dest = game_dir.to_path_buf();
-    let overrides_dir = manifest.overrides.clone();
-    tokio::task::spawn_blocking(move || extract_overrides(&pack, &dest, &overrides_dir))
-        .await
-        .map_err(|e| LauncherError::msg(format!("override extraction failed: {e}")))??;
+    Ok(CfInstall { records, skipped, missing })
+}
 
-    // The pack itself, so update checks and the content list know where the
-    // instance came from. The caller replaces this with the API-backed record
-    // when the pack has a real CurseForge project id.
-    records.push(InstalledProject {
-        project_id: String::new(),
-        version_id: manifest.version.clone(),
-        title: manifest.name.clone(),
-        icon_url: None,
-        project_type: "modpack".into(),
-        files: vec![],
-        installed_at: Some(chrono::Utc::now().to_rfc3339()),
-    });
+/// Resolve one batch of file ids, trying a few times: a batch that stays lost would cost the pack up to
+/// [`BATCH`] mods, so that stops the install instead.
+async fn lookup(client: &CurseForgeClient, ids: &[i64]) -> Result<Vec<Version>> {
+    let mut wait = 1;
+    loop {
+        match client.files_batch(ids).await {
+            Ok(batch) => return Ok(batch),
+            Err(error) => {
+                log::warn!("CurseForge file lookup failed: {error}");
+                if wait > 4 {
+                    return Err(LauncherError::msg(
+                        "CurseForge didn't return all of the pack's files. Check your connection and try again.",
+                    ));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                wait *= 2;
+            }
+        }
+    }
+}
 
-    Ok(CfInstall { records, skipped })
+/// Files CurseForge gives no download for, found on Modrinth by their checksum, so it's the very same file.
+/// Fills in their download and returns the ids of the versions that got one.
+async fn fill_from_modrinth(client: &ModrinthClient, versions: &mut [Version]) -> HashSet<String> {
+    let hashes: Vec<String> = versions
+        .iter()
+        .filter_map(|v| v.files.first())
+        .filter(|f| f.url.is_empty())
+        .filter_map(|f| f.hashes.get("sha1").cloned())
+        .collect();
+    if hashes.is_empty() {
+        return HashSet::new();
+    }
+    match client.versions_from_hashes_batched(&hashes).await {
+        Ok(found) => {
+            let filled = use_modrinth(versions, &found);
+            log::info!("{} of {} files CurseForge doesn't hand out are on Modrinth", filled.len(), hashes.len());
+            filled
+        }
+        Err(error) => {
+            log::warn!("couldn't look for the pack's files on Modrinth: {error}");
+            HashSet::new()
+        }
+    }
+}
+
+/// The part of [`fill_from_modrinth`] that needs no network. `found` is keyed by SHA-1.
+fn use_modrinth(versions: &mut [Version], found: &HashMap<String, Version>) -> HashSet<String> {
+    let mut filled = HashSet::new();
+    for version in versions {
+        let Some(file) = version.files.first_mut().filter(|f| f.url.is_empty()) else { continue };
+        let Some(sha1) = file.hashes.get("sha1").filter(|h| h.len() == 40) else { continue };
+        let same = found.get(sha1).and_then(|v| {
+            v.files.iter().find(|f| f.hashes.get("sha1").is_some_and(|h| h.eq_ignore_ascii_case(sha1)))
+        });
+        let Some(same) = same else { continue };
+        let from_cdn = url::Url::parse(&same.url)
+            .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("cdn.modrinth.com") && u.port().is_none());
+        if from_cdn {
+            file.url = same.url.clone();
+            filled.insert(version.id.clone());
+        }
+    }
+    filled
+}
+
+/// What the player needs to fetch this file in their browser, when it can be recognised afterwards.
+fn fetch_by_hand(version: &Version, project: Option<&Project>) -> Option<MissingFile> {
+    let file = version.files.first()?;
+    let sha1 = file.hashes.get("sha1").filter(|h| h.len() == 40)?;
+    if !is_safe_filename(&file.filename) {
+        return None;
+    }
+    let project = project?;
+    Some(MissingFile {
+        project_id: version.project_id.clone(),
+        version_id: version.id.clone(),
+        title: project.title.clone(),
+        icon_url: project.icon_url.clone(),
+        project_type: project.project_type.clone(),
+        filename: file.filename.clone(),
+        sha1: sha1.clone(),
+        size: file.size,
+        page: curseforge::download_page(project, &version.id)?,
+    })
+}
+
+/// Find `wanted` files among the downloads in `folder`, or already in the instance, and put them in the
+/// instance's folders. Files are recognised by size and checksum, so a browser's "(1)" doesn't matter and
+/// nothing else is ever taken. The download itself stays where it is. Returns each file found and its name
+/// in the instance.
+pub fn place_missing(game_dir: &Path, wanted: &[MissingFile], folder: Option<&Path>) -> Vec<(MissingFile, String)> {
+    let same = |path: &Path, file: &MissingFile| {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == file.size)
+            && sha1_of(path).is_some_and(|h| h.eq_ignore_ascii_case(&file.sha1))
+    };
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    };
+    let downloads = folder.map(list).unwrap_or_default();
+    let mut placed = vec![];
+    for file in wanted {
+        if !is_safe_filename(&file.filename) {
+            continue;
+        }
+        let dir = content_dir(game_dir, &file.project_type);
+        // Added by hand already?
+        if let Some(there) = list(&dir).iter().find(|p| same(p, file)) {
+            if let Some(name) = there.file_name() {
+                placed.push((file.clone(), name.to_string_lossy().to_string()));
+                continue;
+            }
+        }
+        let Some(download) = downloads.iter().find(|p| same(p, file)) else { continue };
+        let dest = dir.join(&file.filename);
+        let part = dir.join(format!("{}.part", file.filename));
+        let put = std::fs::create_dir_all(&dir).is_ok()
+            && destination_is_within(game_dir, &dest)
+            && std::fs::copy(download, &part).is_ok()
+            && same(&part, file)
+            && std::fs::rename(&part, &dest).is_ok();
+        if put {
+            placed.push((file.clone(), file.filename.clone()));
+        } else {
+            let _ = std::fs::remove_file(&part);
+            log::warn!("couldn't put {} into the instance", file.filename);
+        }
+    }
+    placed
+}
+
+fn sha1_of(path: &Path) -> Option<String> {
+    use sha1::{Digest, Sha1};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha1::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(super::download::to_hex(&hasher.finalize()))
+}
+
+fn file_id(version: &Version) -> Option<i64> {
+    version.id.rsplit(':').next()?.parse().ok()
 }
 
 /// A required manifest entry that can't be downloaded.
 #[derive(Debug, PartialEq)]
-struct MissingFile {
+struct Unavailable {
     project_id: i64,
     file_id: i64,
     /// The file name, when CurseForge told us one.
@@ -410,11 +623,8 @@ struct MissingFile {
 
 /// Required manifest files that weren't resolved, or were resolved without a
 /// download URL or with a file name that isn't safe to write.
-fn missing_files(manifest_files: &[CfManifestFile], versions: &[Version]) -> Vec<MissingFile> {
-    let resolved: HashMap<i64, &Version> = versions
-        .iter()
-        .filter_map(|v| Some((v.id.rsplit(':').next()?.parse().ok()?, v)))
-        .collect();
+fn missing_files(manifest_files: &[CfManifestFile], versions: &[Version]) -> Vec<Unavailable> {
+    let resolved: HashMap<i64, &Version> = versions.iter().filter_map(|v| Some((file_id(v)?, v))).collect();
 
     manifest_files
         .iter()
@@ -422,7 +632,7 @@ fn missing_files(manifest_files: &[CfManifestFile], versions: &[Version]) -> Vec
         .filter_map(|f| {
             let file = resolved.get(&f.file_id).and_then(|v| v.files.first());
             let usable = file.is_some_and(|file| !file.url.is_empty() && is_safe_filename(&file.filename));
-            (!usable).then(|| MissingFile {
+            (!usable).then(|| Unavailable {
                 project_id: f.project_id,
                 file_id: f.file_id,
                 name: file.map(|file| file.filename.clone()),
@@ -432,7 +642,7 @@ fn missing_files(manifest_files: &[CfManifestFile], versions: &[Version]) -> Vec
 }
 
 /// One line naming a skipped file and where to get it by hand.
-fn skipped_line(file: &MissingFile) -> String {
+fn skipped_line(file: &Unavailable) -> String {
     let name = file.name.as_deref().unwrap_or("unknown file");
     format!(
         "{name} (project {}, file {}): https://www.curseforge.com/projects/{}",
@@ -547,9 +757,9 @@ mod tests {
         assert_eq!(
             missing,
             vec![
-                MissingFile { project_id: 2, file_id: 20, name: None },
-                MissingFile { project_id: 3, file_id: 30, name: Some("c.jar".into()) },
-                MissingFile { project_id: 5, file_id: 50, name: Some("../e.jar".into()) },
+                Unavailable { project_id: 2, file_id: 20, name: None },
+                Unavailable { project_id: 3, file_id: 30, name: Some("c.jar".into()) },
+                Unavailable { project_id: 5, file_id: 50, name: Some("../e.jar".into()) },
             ]
         );
         assert_eq!(
@@ -560,6 +770,123 @@ mod tests {
             skipped_line(&missing[0]),
             "unknown file (project 2, file 20): https://www.curseforge.com/projects/2"
         );
+    }
+
+    fn hashed(mut version: Version, sha1: &str) -> Version {
+        version.files[0].hashes.insert("sha1".into(), sha1.into());
+        version
+    }
+
+    #[test]
+    fn the_same_file_on_modrinth_is_used() {
+        let (a, b, c, d) = ("a".repeat(40), "b".repeat(40), "c".repeat(40), "d".repeat(40));
+        let mut versions = vec![
+            hashed(resolved(1, 10, "a.jar", ""), &a),
+            hashed(resolved(2, 20, "b.jar", ""), &b), // not on Modrinth
+            hashed(resolved(3, 30, "c.jar", "https://edge.forgecdn.net/c.jar"), &c), // CurseForge has it
+            hashed(resolved(4, 40, "d.jar", ""), &d), // served from somewhere else
+        ];
+        let mut on_a = hashed(resolved(9, 9, "a-other-name.jar", "https://cdn.modrinth.com/data/x/a.jar"), &a);
+        // The version's first file is another one: only the matching file will do.
+        on_a.files.insert(0, hashed(resolved(9, 9, "sources.jar", "https://cdn.modrinth.com/data/x/s.jar"), &b).files.remove(0));
+        let found = HashMap::from([
+            (a.clone(), on_a),
+            (c.clone(), hashed(resolved(9, 9, "c.jar", "https://cdn.modrinth.com/data/x/c.jar"), &c)),
+            (d.clone(), hashed(resolved(9, 9, "d.jar", "https://cdn.modrinth.com.evil.example/d.jar"), &d)),
+        ]);
+
+        let filled = use_modrinth(&mut versions, &found);
+
+        assert_eq!(filled, HashSet::from(["cf:1:10".to_string()]));
+        assert_eq!(versions[0].files[0].url, "https://cdn.modrinth.com/data/x/a.jar");
+        assert_eq!(versions[0].files[0].filename, "a.jar");
+        assert_eq!(versions[1].files[0].url, "");
+        assert_eq!(versions[2].files[0].url, "https://edge.forgecdn.net/c.jar");
+        assert_eq!(versions[3].files[0].url, "");
+    }
+
+    #[test]
+    fn a_modrinth_packs_left_out_list_is_read() {
+        let game = std::env::temp_dir().join(format!("orbit-leftout-{}", uuid::Uuid::new_v4().simple()));
+        assert!(left_out(&game).is_empty());
+        std::fs::create_dir_all(game.join("config")).unwrap();
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::write(game.join("mods/there.jar"), "x").unwrap();
+        std::fs::write(game.join("mods/off.jar.disabled"), "x").unwrap();
+        let entry = |name: &str, url: &str| format!(r#"{{"displayName":"n","pattern":"{name}","url":"{url}","destination":"mods"}}"#);
+        let page = "https://www.curseforge.com/minecraft/mc-mods/x/download/";
+        std::fs::write(
+            game.join(LEFT_OUT_LIST),
+            format!(
+                "[{}]",
+                [
+                    entry("there.jar", &format!("{page}1")),
+                    entry("off.jar", &format!("{page}2")),
+                    entry("needed.jar", &format!("{page}3")),
+                    entry("again.jar", &format!("{page}3")),
+                    entry("elsewhere.jar", "https://evil.example/minecraft/mc-mods/x/download/4"),
+                    entry("../there.jar", &format!("{page}5")),
+                    entry("odd.jar", "https://www.curseforge.com/minecraft/mc-mods/x"),
+                ]
+                .join(",")
+            ),
+        )
+        .unwrap();
+        assert_eq!(left_out(&game).iter().map(|f| f.file_id).collect::<Vec<_>>(), [3, 5]);
+        std::fs::write(game.join(LEFT_OUT_LIST), "not json").unwrap();
+        assert!(left_out(&game).is_empty());
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn finished_downloads_are_put_in_the_pack() {
+        let base = std::env::temp_dir().join(format!("orbit-missing-{}", uuid::Uuid::new_v4().simple()));
+        let (game, downloads) = (base.join("game"), base.join("downloads"));
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        let wanted = |name: &str, kind: &str, body: &str| {
+            let probe = base.join("probe");
+            std::fs::write(&probe, body).unwrap();
+            MissingFile {
+                project_id: format!("cf:{name}"),
+                version_id: format!("cf:1:{name}"),
+                title: name.into(),
+                icon_url: None,
+                project_type: kind.into(),
+                filename: name.into(),
+                sha1: sha1_of(&probe).unwrap(),
+                size: body.len() as u64,
+                page: String::new(),
+            }
+        };
+        let list = vec![
+            wanted("one.jar", "mod", "first"),
+            wanted("pack.zip", "resourcepack", "second"),
+            wanted("same-size.jar", "mod", "third"),
+            wanted("by-hand.jar", "mod", "fourth!"),
+            wanted("../out.jar", "mod", "fifth!!!"),
+            wanted("late.jar", "mod", "not here yet"),
+        ];
+        std::fs::write(downloads.join("one (1).jar"), "first").unwrap();
+        std::fs::write(downloads.join("pack.zip"), "second").unwrap();
+        std::fs::write(downloads.join("same-size.jar"), "other").unwrap(); // right name and size, wrong file
+        std::fs::write(game.join("mods/renamed.jar"), "fourth!").unwrap();
+        std::fs::write(downloads.join("out.jar"), "fifth!!!").unwrap();
+
+        let placed: Vec<(String, String)> =
+            place_missing(&game, &list, Some(&downloads)).into_iter().map(|(f, name)| (f.title, name)).collect();
+
+        assert_eq!(
+            placed,
+            [("one.jar", "one.jar"), ("pack.zip", "pack.zip"), ("by-hand.jar", "renamed.jar")]
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        assert_eq!(std::fs::read_to_string(game.join("mods/one.jar")).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(game.join("resourcepacks/pack.zip")).unwrap(), "second");
+        assert!(!game.join("mods/same-size.jar").exists());
+        assert!(!base.join("game/out.jar").exists());
+        assert!(downloads.join("one (1).jar").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

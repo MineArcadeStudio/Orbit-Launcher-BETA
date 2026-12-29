@@ -16,7 +16,9 @@ pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 
 pub struct App {
-    pub rt: tokio::runtime::Runtime,
+    /// Never dropped. The app sits in thread-locals, which go only after Windows has ended every other thread:
+    /// dropping the runtime then waits for its workers and crashed the launcher each time it closed.
+    pub rt: &'static tokio::runtime::Runtime,
     pub host: Host,
     pub state: Arc<AppState>,
     pub weak: Weak<AppWindow>,

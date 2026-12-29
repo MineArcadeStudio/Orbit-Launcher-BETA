@@ -14,7 +14,7 @@ use orbit_launcher_lib::core::instance::LoaderKind;
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::ctx::{self, ago, loader_label, size_label, App};
-use crate::{launchers, lobby, AppWindow, Create, ImportRow, LauncherCard, Nav};
+use crate::{launchers, lobby, missing, AppWindow, Create, ImportRow, LauncherCard, Nav};
 
 /// The loader Segmented, in order.
 const LOADERS: [LoaderKind; 5] = [LoaderKind::Vanilla, LoaderKind::Fabric, LoaderKind::Forge, LoaderKind::NeoForge, LoaderKind::Quilt];
@@ -525,15 +525,13 @@ fn import_pack(app: &Arc<App>, ui: &AppWindow) {
     app.spawn(async move { mr::modpack_import_with(&app2.host, &app2.state, path, (!name.is_empty()).then_some(name)).await }, move |ui, result| {
         let c = Create::get(ui);
         c.set_importing(false);
+        ctx::progress(ui, "", -1.0);
         match result {
             Ok(instance) => {
                 c.set_import_open(false);
                 lobby::refresh();
                 lobby::select_id(&app3, &instance.id);
-                let skipped = instance.skipped_files.len();
-                let body = if skipped > 0 { format!("{} couldn't be downloaded and were left out.", plural(skipped, "file", "files")) } else { "It's selected on the Play page.".into() };
-                let id = instance.id.clone();
-                ctx::toast_with(ui, "success", &format!("Imported {}", instance.name), &body, "Open instance", Some(Rc::new(move |ui: &AppWindow| Nav::get(ui).invoke_open_instance(id.clone().into()))));
+                missing::after_install(&app3, ui, &format!("Imported {}", instance.name), &instance);
             }
             Err(e) => {
                 c.set_pack_error(ctx::err(&e).into());

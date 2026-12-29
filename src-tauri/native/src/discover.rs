@@ -1078,16 +1078,14 @@ fn create_pack(app: &Arc<App>, ui: &AppWindow) {
         let d = Discover::get(ui);
         d.set_pack_busy(false);
         set_busy(ui, &id, None, false);
+        ctx::progress(ui, "", -1.0);
         match result {
             Ok(instance) => {
                 d.set_pack_open(false);
                 st(|s| s.pack = None);
-                let skipped = instance.skipped_files.len();
-                let body = if skipped > 0 { format!("{} couldn't be downloaded and were left out.", plural(skipped, "file", "files")) } else { "It's selected on the Play page.".to_string() };
                 lobby::refresh();
                 lobby::select_id(&app3, &instance.id);
-                let iid = instance.id.clone();
-                ctx::toast_with(ui, "success", &format!("Installed {}", instance.name), &body, "Open instance", Some(Rc::new(move |ui: &AppWindow| Nav::get(ui).invoke_open_instance(iid.clone().into()))));
+                crate::missing::after_install(&app3, ui, &format!("Installed {}", instance.name), &instance);
                 refresh_targets(&app3, ui, None);
             }
             Err(e) => {

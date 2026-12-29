@@ -157,6 +157,33 @@ pub struct Instance {
     /// saved, and never read back from the interface.
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub skipped_files: Vec<String>,
+    /// The pack's files the player still has to fetch from CurseForge's website (their authors
+    /// don't let launchers download them). Saved, so they can be finished later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_files: Vec<MissingFile>,
+    /// The files a Modrinth pack had to leave out were fetched. Once only, so a mod the player
+    /// removes afterwards stays removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_out_fetched: bool,
+}
+
+/// A file of a modpack that only CurseForge's website hands out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    pub project_id: String,
+    pub version_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// As in [`InstalledProject::project_type`]; picks the folder.
+    pub project_type: String,
+    pub filename: String,
+    /// How a finished download is recognised, whatever the browser named it.
+    pub sha1: String,
+    pub size: u64,
+    /// The CurseForge page that downloads it.
+    pub page: String,
 }
 
 /// A single piece of content installed via Modrinth, tracked for updates.
@@ -196,6 +223,8 @@ impl Instance {
             settings: InstanceSettings::default(),
             installed_projects: vec![],
             skipped_files: vec![],
+            missing_files: vec![],
+            left_out_fetched: false,
         }
     }
 
@@ -204,14 +233,14 @@ impl Instance {
     /// Early builds recorded a modpack's free-form `versionId` from the
     /// mrpack index (something like `26.1.2-1.1`) as if it were a Modrinth
     /// project id, so every file in the pack resolved to one junk record
-    /// titled with that string. Modrinth ids are base62, so anything else
-    /// can never resolve; the junk record's file list is salvaged onto the
+    /// titled with that string. Modrinth ids are base62 and CurseForge ones are
+    /// `cf:` and a number, so anything else can never resolve; the junk record's file list is salvaged onto the
     /// pack's own record so the content keeps its attribution.
     ///
     /// Returns whether anything changed.
     pub fn prune_invalid_projects(&mut self) -> bool {
         let valid = |id: &str| {
-            id.is_empty()
+            id.strip_prefix("cf:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
                 || id.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         };
@@ -651,6 +680,22 @@ mod tests {
 
         assert!(!instance.prune_invalid_projects());
         assert_eq!(instance.installed_projects.len(), 3);
+    }
+
+    /// They used to be taken for junk, so a CurseForge pack lost all its names, icons and updates on the next start.
+    #[test]
+    fn prune_keeps_curseforge_records() {
+        let mut instance = instance_with(vec![
+            record("", "modpack", &[]),
+            record("cf:1388747", "mod", &["portal.jar"]),
+            record("cf:", "mod", &["a.jar"]),
+            record("cf:1.2", "mod", &["b.jar"]),
+        ]);
+
+        assert!(instance.prune_invalid_projects());
+        let ids: Vec<&str> = instance.installed_projects.iter().map(|p| p.project_id.as_str()).collect();
+        assert_eq!(ids, ["", "cf:1388747"]);
+        assert_eq!(instance.installed_projects[0].files, ["a.jar", "b.jar"]);
     }
 
     #[test]

@@ -247,7 +247,7 @@ component ImportSheet inherits Sheet {
                     Text { text: Create.pack-file; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
                     Text { text: Create.pack-info; color: Theme.dim; font-size: 12.5px; overflow: elide; }
                 }
-                Button { horizontal-stretch: 0; y: 3px; text: "Choose another"; enabled: !Create.importing; clicked => { Create.choose-pack(); } }
+                Button { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: "Choose another"; enabled: !Create.importing; clicked => { Create.choose-pack(); } }
             }
         }
         if Create.pack-summary != "": Text { text: Create.pack-summary; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; }

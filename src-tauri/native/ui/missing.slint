@@ -1,0 +1,85 @@
+// The rest of a modpack: files only CurseForge's website hands out. The player opens the pages,
+// and Rust puts each finished download in the instance.
+import { Theme, Icon, Button, Sheet, Scroll } from "theme.slint";
+
+export struct MissingRow { title: string, file: string, added: bool }
+
+export global Missing {
+    in property <bool> open;
+    in property <string> name;
+    in property <[MissingRow]> rows;
+    in property <int> left;
+    in property <string> folder;
+    // how many the instance on the instance page still needs
+    in property <int> page-left;
+    callback open-all();
+    callback open-one(int);
+    callback pick-folder();
+    callback close();
+    callback finish-page();
+}
+
+// Quiet text that acts as a button.
+component TextLink inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: t.preferred-width;
+    t := Text {
+        text: root.text; color: ta.has-hover ? Theme.text : Theme.dim; font-size: 12.5px; font-weight: 650;
+        height: 100%; vertical-alignment: center;
+        animate color { duration: Theme.quick; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+export component MissingSheet inherits Sheet {
+    title: Missing.left == 0 ? "The pack is complete" : Missing.left == 1 ? "1 file left to get" : Missing.left + " files left to get";
+    sheet-width: 580px;
+    sheet-height: min(620px, 262px + Missing.rows.length * 52px);
+    close => { Missing.close(); }
+    Text {
+        text: Missing.left == 0 ? "Every file is in " + Missing.name + "."
+            : "Their authors only allow downloads from the CurseForge website. Open the pages and let them download. Orbit adds each file to " + Missing.name + " when it's done.";
+        color: Theme.dim; font-size: 13px; wrap: word-wrap; vertical-stretch: 0;
+    }
+    Scroll {
+        vertical-stretch: 1;
+        content-height: Missing.rows.length * 52px;
+        Rectangle {
+            height: Missing.rows.length * 52px;
+            for r[i] in Missing.rows: Rectangle {
+                y: i * 52px; height: 52px;
+                if i > 0: Rectangle { y: 0; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding-right: 10px; spacing: 12px;
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1; spacing: 1px;
+                        Text { text: r.title; color: r.added ? Theme.dim : Theme.text; font-size: 13.5px; font-weight: 650; overflow: elide; }
+                        Text { text: r.file; color: Theme.faint; font-size: 12px; overflow: elide; }
+                    }
+                    if r.added: Rectangle {
+                        width: done.preferred-width;
+                        done := HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout { alignment: center; Icon { name: "check"; width: 15px; height: 15px; } }
+                            Text { text: "Added"; color: Theme.text; font-size: 12.5px; font-weight: 650; vertical-alignment: center; }
+                        }
+                    }
+                    if !r.added: TextLink { text: "Open page"; clicked => { Missing.open-one(i); } }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px; vertical-stretch: 0; height: 38px;
+        if Missing.left > 0: Text { text: "Looking in " + Missing.folder; color: Theme.faint; font-size: 12.5px; vertical-alignment: center; overflow: elide; max-width: 230px; }
+        if Missing.left > 0: TextLink { text: "Change"; clicked => { Missing.pick-folder(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if Missing.left > 0: Button {
+            horizontal-stretch: 0; primary: true;
+            text: Missing.left == 1 ? "Open the page" : "Open all " + Missing.left + " pages";
+            clicked => { Missing.open-all(); }
+        }
+        if Missing.left == 0: Button { horizontal-stretch: 0; primary: true; text: "Done"; clicked => { Missing.close(); } }
+    }
+}
