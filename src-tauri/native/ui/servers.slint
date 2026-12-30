@@ -1,0 +1,888 @@
+// Servers: Minecraft servers on this PC for your friends, and the friends' servers you're a member of.
+import { ListView } from "std-widgets.slint";
+import { Theme, Icon, Glass, Solid, Button, RoundButton, IconButton, TextField, Segmented, Slider, Spinner, Toggle, TabStrip, SettingRow, EmptyState, PageTitle, Sheet, Scroll } from "theme.slint";
+import { Person, Head, Section, Pill, Row, PickRow } from "friends.slint";
+import { Picker } from "discover.slint";
+import { LogLine } from "instance.slint";
+import { Accounts } from "account.slint";
+
+export struct HostRow { name: string, sub: string, on: bool }
+export struct FileRow { path: string, name: string, folder: bool, size: string, when: string }
+export struct SavedWorld { name: string, when: string, sub: string }
+export struct ServerWorld { folder: string, name: string, sub: string, active: bool }
+
+export global Hosting {
+    in property <bool> signed-in: true;
+    in property <bool> loaded;
+    // Why Orbit's hosting server can't be asked right now.
+    in property <string> note;
+    in property <[HostRow]> own;
+    in property <[HostRow]> joined;
+
+    // ---- the one that's open ----
+    in property <string> sel;
+    in property <bool> sel-joined;
+    in property <string> address;
+    in property <string> plays;
+    in property <string> status;
+    // stopped | starting | running | stopping
+    in property <string> state: "stopped";
+    // its files are on this PC, and this account made it
+    in property <bool> here;
+    in property <bool> yours;
+    // a friend's server: it's up
+    in property <bool> online;
+    in property <string> owner-name;
+    in property <image> owner-head;
+    in property <[Person]> members;
+    in property <[LogLine]> log;
+    in property <int> log-count;
+    // 0 Console, 1 Worlds, 2 Files, 3 Members, 4 Backups, 5 Settings
+    in-out property <int> tab: 0;
+    callback tab-shown(int);
+    in-out property <float> memory: 4096;
+    in property <float> memory-top: 16384;
+    in property <bool> joining;
+    callback select(string, bool);
+    callback start();
+    callback stop();
+    callback restart();
+    callback join();
+    callback copy();
+    callback command(string);
+    callback open-folder();
+    callback memory-set(float);
+    callback remove-member(string);
+    callback add-member(string);
+    callback open-add();
+    in-out property <string> add-name;
+    callback add-by-name();
+
+    // ---- its files ----
+    in property <[FileRow]> files;
+    in property <bool> files-loaded;
+    in property <string> folder;
+    in property <[string]> crumbs;
+    // deleted files go to the Recycle Bin
+    in property <bool> has-bin;
+    callback file-click(string, bool);
+    callback go-crumb(int);
+    callback new-file();
+    callback add-files();
+    callback ask-rename(string);
+    callback ask-delete(string);
+    // the sheets: what they're about, and the name being typed (0 a file, 1 a folder)
+    in property <string> file-about;
+    in property <string> file-when;
+    in-out property <string> file-name;
+    in-out property <int> file-kind;
+    callback make-file();
+    callback rename-file();
+    callback delete-file();
+    // the open one; the editor itself is a web view that follows its place
+    in property <string> open-name;
+    in property <string> open-path;
+    in property <bool> open-dirty;
+    in property <bool> open-ready;
+    in property <bool> open-locked;
+    in property <string> open-note;
+    in-out property <bool> covered: true;
+    callback place-editor(length, length, length, length);
+    callback save-file();
+    callback close-file();
+    callback save-first();
+    callback drop-changes();
+    callback keep-mine();
+    callback take-theirs();
+
+    // ---- backups of its world ----
+    in property <[SavedWorld]> backups;
+    in property <bool> backing-up;
+    callback back-up();
+    callback ask-restore(string, string);
+    callback ask-drop-backup(string, string);
+    callback restore();
+    callback drop-backup();
+
+    // ---- its worlds ----
+    in property <[ServerWorld]> worlds;
+    // the folder of the one it's changing to right now
+    in property <string> swapping;
+    callback swap-world(string);
+    callback open-add-world();
+    callback add-world();
+    callback set-up-world(string);
+    callback ask-rename-world(string);
+    callback rename-world();
+    callback ask-delete-world(string);
+    callback delete-world();
+    // the "add" sheet: 0 a new one, 1 one you play alone, 2 from a file
+    in-out property <int> world-from;
+    in-out property <string> world-name;
+    in-out property <string> world-seed;
+    in-out property <int> world-type;
+    in-out property <int> world-mode;
+    in-out property <int> world-difficulty: 2;
+    in property <[string]> own-worlds;
+    in property <bool> own-worlds-loaded;
+    in-out property <int> own-world;
+    in property <string> world-file;
+    callback pick-world(bool);
+
+    // ---- game settings: of the world it plays, or in the "world" sheet of a stored one ----
+    in-out property <string> motd;
+    in-out property <float> max-players: 20;
+    in-out property <float> view-distance: 10;
+    in-out property <int> gamemode;
+    in-out property <int> difficulty;
+    in-out property <bool> allow-flight;
+    in-out property <bool> pvp;
+    in property <bool> has-pvp;
+    callback set-rule(string, string);
+
+    // ---- sheets: "" | new | add | delete | close ----
+    in-out property <string> sheet;
+    in property <bool> busy;
+    in property <string> error;
+    in property <[Person]> picks;
+    callback new-server();
+    callback close-sheet();
+    callback delete();
+    callback stop-and-close();
+    in-out property <string> new-name;
+    // 0 Vanilla, 1 Paper, 2 Fabric, 3 from an instance
+    in-out property <int> new-kind;
+    in property <[string]> versions;
+    in-out property <int> version;
+    in property <[string]> instances;
+    in-out property <int> instance;
+    in property <string> versions-state: "loading";
+    in-out property <float> new-memory: 4096;
+    in-out property <bool> eula;
+    callback read-eula();
+    callback create();
+    callback tidy-name(string) -> string;
+    // the names of the servers that stop when the launcher closes
+    in property <string> closing;
+}
+
+component Link inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: t.preferred-width;
+    t := Text {
+        text: root.text; color: ta.has-hover ? Theme.text : Theme.dim; font-size: 13px; font-weight: 650;
+        height: 100%; vertical-alignment: center;
+        animate color { duration: Theme.quick; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component ServerItem inherits Row {
+    in property <HostRow> s;
+    height: 56px;
+    VerticalLayout {
+        padding-left: 6px; alignment: center; spacing: 2px; horizontal-stretch: 1;
+        Text { text: root.s.name; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
+        Text { text: root.s.sub; color: root.s.on ? Theme.text.with-alpha(0.8) : Theme.dim; font-size: 12px; overflow: elide; }
+    }
+}
+
+component List inherits Glass {
+    border-radius: 26px;
+    VerticalLayout {
+        padding: 12px; padding-top: 14px; spacing: 6px;
+        HorizontalLayout {
+            padding-left: 8px; height: 34px; spacing: 8px;
+            Text { text: "Your servers"; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            RoundButton { icon: "plus"; clicked => { Hosting.new-server(); } }
+        }
+        Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start; spacing: 2px;
+                if !Hosting.loaded: HorizontalLayout { height: 60px; alignment: center; VerticalLayout { alignment: center; Spinner { } } }
+                if Hosting.loaded && Hosting.own.length == 0: HorizontalLayout { height: 44px; padding-left: 8px; Text { text: "None yet"; color: Theme.faint; font-size: 13px; vertical-alignment: center; } }
+                for s in Hosting.own: ServerItem { s: s; selected: !Hosting.sel-joined && Hosting.sel == s.name; clicked => { Hosting.select(s.name, false); } }
+                if Hosting.joined.length > 0: Section { title: "Friends' servers"; }
+                for s in Hosting.joined: ServerItem { s: s; selected: Hosting.sel-joined && Hosting.sel == s.name; clicked => { Hosting.select(s.name, true); } }
+            }
+        }
+        if Hosting.note != "" && Hosting.loaded: Text { text: Hosting.note; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+    }
+}
+
+component Console inherits Rectangle {
+    // stays at the newest line until someone scrolls up, and again once they're back at the end
+    property <bool> follow: true;
+    property <length> last-y;
+    function to-end() { if (root.follow) { lv.content-y = min(0px, lv.visible-height - lv.content-height); } }
+    VerticalLayout {
+        spacing: 10px;
+        Rectangle {
+            vertical-stretch: 1; border-radius: 14px; background: #000000.with-alpha(0.3); clip: true;
+            lv := ListView {
+                x: 12px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+                for line in Hosting.log: Rectangle {
+                    height: 18px;
+                    // the wheel moves the list a moment later, so it's caught here
+                    TouchArea { scroll-event(e) => { if (e.delta-y > 0) { root.follow = false; } reject } }
+                    Text {
+                        x: 0; width: parent.width - 12px; horizontal-alignment: left;
+                        text: line.text; font-family: "Cascadia Mono"; font-size: 12px; vertical-alignment: center; overflow: elide;
+                        color: line.tone == 2 ? Theme.danger : line.tone == 1 ? #f5d28a : line.tone == 3 ? Theme.faint : Theme.dim;
+                    }
+                }
+                // only a hand stops it: the list also shifts by itself when old lines drop out
+                scrolled => { if (self.content-y > self.visible-height - self.content-height + 24px) { root.follow = false; } }
+                changed content-y => {
+                    if (self.content-y < root.last-y && self.content-y <= self.visible-height - self.content-height + 2px) { root.follow = true; }
+                    root.last-y = self.content-y;
+                    root.to-end();
+                }
+                changed content-height => { root.to-end(); }
+            }
+            if Hosting.log-count == 0: EmptyState {
+                width: 100%; height: 100%;
+                title: "Nothing here yet"; body: "What the server says shows up here once it starts.";
+            }
+        }
+        cmd := TextField {
+            placeholder: Hosting.state == "running" ? "Type a command, like: gamemode creative Steve" : "Start the server to type commands"; icon: "terminal";
+            accepted(t) => { if (t != "" && Hosting.state == "running") { Hosting.command(t); self.text = ""; } }
+        }
+    }
+    property <int> count: Hosting.log-count;
+    changed count => { root.to-end(); }
+    property <string> server: Hosting.sel;
+    changed server => { root.follow = true; root.to-end(); }
+}
+
+component MemberRow inherits Rectangle {
+    in property <string> name;
+    in property <image> head;
+    height: 50px;
+    HorizontalLayout {
+        spacing: 12px;
+        Head { source: root.head; y: 9px; }
+        Text { text: root.name; color: Theme.text; font-size: 13.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        VerticalLayout { alignment: center; @children }
+    }
+}
+
+component Members inherits Rectangle {
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            height: 38px; spacing: 12px;
+            Text { text: "Only these people can join."; color: Theme.dim; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Button { horizontal-stretch: 0; text: "Add someone"; icon: "plus"; clicked => { Hosting.open-add(); } }
+        }
+        Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                MemberRow { name: Hosting.owner-name; head: Hosting.owner-head; Text { text: "Owner"; color: Theme.dim; font-size: 12.5px; font-weight: 600; } }
+                for m in Hosting.members: MemberRow { name: m.name; head: m.head; Pill { text: "Remove"; clicked => { Hosting.remove-member(m.uuid); } } }
+            }
+        }
+    }
+}
+
+component Crumb inherits Rectangle {
+    in property <string> text;
+    in property <bool> last;
+    callback clicked;
+    width: min(180px, t.preferred-width);
+    t := Text {
+        width: 100%; height: 100%; text: root.text; overflow: elide; vertical-alignment: center;
+        color: root.last || ta.has-hover ? Theme.text : Theme.dim; font-size: 13.5px; font-weight: 650;
+        animate color { duration: Theme.quick; }
+    }
+    ta := TouchArea { enabled: !root.last; clicked => { root.clicked(); } mouse-cursor: root.last ? default : pointer; }
+}
+
+component FileItem inherits Rectangle {
+    in property <FileRow> f;
+    // the narrow list beside an open file: names only
+    in property <bool> slim;
+    property <bool> open: Hosting.open-path == root.f.path;
+    property <bool> over: ta.has-hover || tools-hover.has-hover;
+    height: 36px;
+    Rectangle {
+        height: 34px; border-radius: 10px;
+        background: root.open ? #ffffff.with-alpha(0.14) : root.over ? #ffffff.with-alpha(0.07) : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    ta := TouchArea { clicked => { Hosting.file-click(root.f.path, root.f.folder); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        height: 34px; padding-left: 10px; padding-right: 6px; spacing: 10px;
+        Icon { name: root.f.folder ? "folder" : "file"; filled: root.f.folder; width: 17px; height: 17px; y: 8.5px; stroke: root.f.folder ? Theme.text.with-alpha(0.85) : Theme.dim; }
+        Text { text: root.f.name; color: Theme.text; font-size: 13px; font-weight: 550; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 40px; }
+        if !root.slim: Text { width: 76px; text: root.f.size; color: Theme.dim; font-size: 12px; vertical-alignment: center; horizontal-alignment: right; }
+        if !root.slim: Text { width: 96px; text: root.f.when; color: Theme.dim; font-size: 12px; vertical-alignment: center; horizontal-alignment: right; }
+        if !root.slim: Rectangle { width: 62px; }
+    }
+    tools-hover := TouchArea {
+        x: parent.width - 68px; width: root.slim ? 0px : 68px; height: 34px;
+        if !root.slim && root.over: HorizontalLayout {
+            padding-top: 2px; padding-bottom: 2px; padding-right: 6px;
+            IconButton { icon: "edit"; clicked => { Hosting.ask-rename(root.f.path); } }
+            IconButton { icon: "trash"; danger: true; clicked => { Hosting.ask-delete(root.f.path); } }
+        }
+    }
+}
+
+component Editor inherits Rectangle {
+    background: #0e0f13; border-radius: 14px; clip: true;
+    VerticalLayout {
+        HorizontalLayout {
+            height: 46px; padding-left: 16px; padding-right: 8px; spacing: 10px;
+            HorizontalLayout {
+                horizontal-stretch: 1; spacing: 10px; alignment: start;
+                Text { max-width: 260px; text: Hosting.open-name; color: Theme.text; font-size: 13.5px; font-weight: 650; vertical-alignment: center; overflow: elide; }
+                if root.width > 420px: Text {
+                    text: Hosting.open-locked ? "Read only" : Hosting.open-dirty ? "Not saved" : root.width > 620px || Hosting.open-note == "" ? Hosting.open-note : "Saved";
+                    color: Theme.dim; font-size: 12.5px; vertical-alignment: center;
+                }
+            }
+            if !Hosting.open-locked: VerticalLayout { alignment: center; horizontal-stretch: 0; Button { height: 32px; text: "Save"; primary: Hosting.open-dirty; enabled: Hosting.open-dirty; clicked => { Hosting.save-file(); } } }
+            VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: "x"; clicked => { Hosting.close-file(); } } }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        spot := Rectangle {
+            vertical-stretch: 1;
+            Timer {
+                interval: 16ms; running: true;
+                triggered => { Hosting.place-editor(spot.absolute-position.x, spot.absolute-position.y, spot.width, spot.height); }
+            }
+            if !Hosting.open-ready: HorizontalLayout { alignment: center; VerticalLayout { alignment: center; Spinner { } } }
+        }
+        // the panel's round corners stay clear of the square view
+        Rectangle { height: 10px; }
+    }
+}
+
+component Files inherits Rectangle {
+    property <bool> editing: Hosting.open-name != "";
+    VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            height: 38px; spacing: 8px;
+            HorizontalLayout {
+                horizontal-stretch: 1; alignment: start; spacing: 6px;
+                Crumb { text: "Server files"; last: Hosting.crumbs.length == 0; clicked => { Hosting.go-crumb(-1); } }
+                for c[i] in Hosting.crumbs: HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "/"; color: Theme.faint; font-size: 13.5px; vertical-alignment: center; }
+                    Crumb { text: c; last: i == Hosting.crumbs.length - 1; clicked => { Hosting.go-crumb(i); } }
+                }
+            }
+            Button { horizontal-stretch: 0; text: "New"; icon: "plus"; clicked => { Hosting.new-file(); } }
+            Button { horizontal-stretch: 0; text: "Add files"; icon: "upload"; clicked => { Hosting.add-files(); } }
+            VerticalLayout { alignment: center; horizontal-stretch: 0; IconButton { icon: "external"; clicked => { Hosting.open-folder(); } } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            property <length> list-w: root.editing ? clamp(self.width * 0.27, 168px, 240px) : self.width;
+            Rectangle {
+                x: 0; width: parent.list-w; height: 100%; border-radius: 14px; background: #000000.with-alpha(0.3); clip: true;
+                if Hosting.files.length > 0: ListView {
+                    x: 6px; y: 6px; width: parent.width - 8px; height: parent.height - 12px;
+                    for f in Hosting.files: Rectangle { height: 36px; FileItem { width: parent.width - 6px; f: f; slim: root.editing; } }
+                }
+                if Hosting.files.length == 0: EmptyState { width: 100%; height: 100%; loading: !Hosting.files-loaded; title: Hosting.files-loaded ? "This folder is empty" : ""; }
+            }
+            if root.editing: Editor { x: parent.list-w + 10px; width: parent.width - parent.list-w - 10px; height: 100%; }
+        }
+    }
+}
+
+component Backups inherits Rectangle {
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            height: 38px; spacing: 12px;
+            Text { text: "Copies of the world. You can keep playing while one is made."; color: Theme.dim; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Button { horizontal-stretch: 0; text: Hosting.backing-up ? "Backing up" : "Back up now"; icon: "download"; busy: Hosting.backing-up; clicked => { Hosting.back-up(); } }
+        }
+        if Hosting.backups.length == 0: EmptyState { vertical-stretch: 1; title: "No backups yet"; body: "Make one before you add mods or plugins, so you can go back if something breaks."; }
+        if Hosting.backups.length > 0: Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for b in Hosting.backups: Rectangle {
+                    height: 56px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center; horizontal-stretch: 1; spacing: 2px;
+                            Text { text: b.when; color: Theme.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                            Text { text: b.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Pill { text: "Restore"; clicked => { Hosting.ask-restore(b.name, b.when); } } }
+                        VerticalLayout { alignment: center; IconButton { icon: "trash"; danger: true; clicked => { Hosting.ask-drop-backup(b.name, b.when); } } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component WorldItem inherits Rectangle {
+    in property <ServerWorld> w;
+    in property <bool> first;
+    property <bool> changing: Hosting.swapping == root.w.folder;
+    height: 64px;
+    if !root.first: Rectangle { y: 0; height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1; spacing: 2px;
+            Text { text: root.w.name; color: Theme.text; font-size: 14px; font-weight: 650; overflow: elide; }
+            Text { text: root.w.sub; color: Theme.dim; font-size: 12px; overflow: elide; }
+        }
+        if root.w.active: Text { text: Hosting.state == "running" ? "Playing now" : "Plays next"; color: Theme.text; font-size: 12.5px; font-weight: 650; vertical-alignment: center; }
+        if root.w.active: Rectangle { width: 6px; }
+        VerticalLayout { alignment: center; IconButton { icon: "settings"; clicked => { Hosting.set-up-world(root.w.folder); } } }
+        VerticalLayout { alignment: center; IconButton { icon: "edit"; clicked => { Hosting.ask-rename-world(root.w.folder); } } }
+        if !root.w.active: VerticalLayout { alignment: center; IconButton { icon: "trash"; danger: true; clicked => { Hosting.ask-delete-world(root.w.folder); } } }
+        if !root.w.active: Rectangle { width: 4px; }
+        if !root.w.active: VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.changing ? "Swapping" : "Swap to this"; busy: root.changing;
+                enabled: root.changing || (Hosting.swapping == "" && Hosting.yours && (Hosting.state == "running" || Hosting.state == "stopped"));
+                clicked => { Hosting.swap-world(root.w.folder); }
+            }
+        }
+    }
+}
+
+component Worlds inherits Rectangle {
+    VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            height: 38px; spacing: 12px;
+            Text {
+                text: Hosting.state == "running" ? "Swapping restarts the server with the other world." : "Each world has its own game settings.";
+                color: Theme.dim; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+            }
+            Button { horizontal-stretch: 0; text: "Add a world"; icon: "plus"; clicked => { Hosting.open-add-world(); } }
+        }
+        Scroll {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                for w[i] in Hosting.worlds: WorldItem { w: w; first: i == 0; }
+            }
+        }
+    }
+}
+
+component Amount inherits Text { width: 52px; color: Theme.text; font-size: 13px; font-weight: 650; vertical-alignment: center; horizontal-alignment: right; }
+
+component GameRows inherits VerticalLayout {
+    in property <bool> first;
+    alignment: start;
+    SettingRow {
+        first: root.first; title: "Message"; description: "Shown under the name in the multiplayer list.";
+        VerticalLayout { alignment: center; TextField { width: 260px; text <=> Hosting.motd; placeholder: "A Minecraft Server"; edited(t) => { Hosting.set-rule("motd", t); } } }
+    }
+    SettingRow {
+        title: "Difficulty";
+        VerticalLayout { alignment: center; Segmented { options: ["Peaceful", "Easy", "Normal", "Hard"]; current <=> Hosting.difficulty; changed(i) => { Hosting.set-rule("difficulty", i); } } }
+    }
+    SettingRow {
+        title: "Game mode"; description: "For players who join for the first time.";
+        VerticalLayout { alignment: center; Segmented { options: ["Survival", "Creative", "Adventure", "Spectator"]; current <=> Hosting.gamemode; changed(i) => { Hosting.set-rule("gamemode", i); } } }
+    }
+    SettingRow {
+        title: "Players"; description: "How many can be on at once.";
+        VerticalLayout { alignment: center; Slider {
+            width: 200px; minimum: 1; maximum: max(100, Hosting.max-players); value <=> Hosting.max-players;
+            moved(v) => { Hosting.max-players = round(v); } released(v) => { Hosting.set-rule("max-players", round(Hosting.max-players)); }
+        } }
+        Rectangle { width: 12px; }
+        Amount { text: round(Hosting.max-players); }
+    }
+    SettingRow {
+        title: "View distance"; description: "In chunks. Lower is easier on your PC.";
+        VerticalLayout { alignment: center; Slider {
+            width: 200px; minimum: 3; maximum: 32; value <=> Hosting.view-distance;
+            moved(v) => { Hosting.view-distance = round(v); } released(v) => { Hosting.set-rule("view-distance", round(Hosting.view-distance)); }
+        } }
+        Rectangle { width: 12px; }
+        Amount { text: round(Hosting.view-distance); }
+    }
+    if Hosting.has-pvp: SettingRow {
+        title: "PvP"; description: "Players can hurt each other.";
+        VerticalLayout { alignment: center; Toggle { on <=> Hosting.pvp; toggled(on) => { Hosting.set-rule("pvp", on ? "true" : "false"); } } }
+    }
+    SettingRow {
+        title: "Allow flying"; description: "Doesn't kick players whose mods or lag make them look like they fly.";
+        VerticalLayout { alignment: center; Toggle { on <=> Hosting.allow-flight; toggled(on) => { Hosting.set-rule("allow-flight", on ? "true" : "false"); } } }
+    }
+}
+
+component Options inherits Rectangle {
+    // the rows' text lines up with the tabs above
+    Scroll { x: -16px; width: parent.width + 32px; height: parent.height; VerticalLayout {
+        alignment: start;
+        SettingRow {
+            first: true; title: "Memory"; description: "How much the server may use.";
+            VerticalLayout { alignment: center; Slider {
+                width: 200px; minimum: 1024; maximum: Hosting.memory-top; value <=> Hosting.memory;
+                moved(v) => { Hosting.memory = round(v / 512) * 512; }
+                released(v) => { Hosting.memory-set(Hosting.memory); }
+            } }
+            Rectangle { width: 12px; }
+            Amount { text: (round(Hosting.memory / 512) / 2) + " GB"; }
+        }
+        GameRows { }
+        SettingRow {
+            title: "Delete this server"; description: "Its worlds, backups and address go too.";
+            VerticalLayout { alignment: center; Button { text: "Delete"; danger: true; enabled: Hosting.state == "stopped"; clicked => { Hosting.sheet = "delete"; } } }
+        }
+    } }
+}
+
+component Detail inherits Solid {
+    if Hosting.sel == "": EmptyState {
+        width: parent.width; height: parent.height;
+        loading: !Hosting.loaded;
+        title: Hosting.loaded ? "Host a server for your friends" : "";
+        body: Hosting.loaded ? "It runs on this PC while Orbit is open. Only people you add can join, and they never see your IP address." : "";
+        if Hosting.loaded: Button { text: "New server"; primary: true; clicked => { Hosting.new-server(); } }
+    }
+    if Hosting.sel != "": VerticalLayout {
+        padding: 22px; padding-top: 18px; spacing: 14px;
+        HorizontalLayout {
+            spacing: 10px; height: 62px;
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1; spacing: 2px;
+                Text { text: Hosting.sel; color: Theme.text; font-family: Theme.display; font-size: 24px; font-weight: 700; overflow: elide; }
+                HorizontalLayout {
+                    alignment: start; spacing: 4px; height: 30px;
+                    Text { text: Hosting.address; color: Theme.dim; font-size: 13.5px; vertical-alignment: center; }
+                    IconButton { icon: "copy"; clicked => { Hosting.copy(); } }
+                }
+            }
+            if Hosting.sel-joined ? Hosting.online : Hosting.state == "running": VerticalLayout { horizontal-stretch: 0; alignment: center; Button { horizontal-stretch: 0; text: "Join"; icon: "play"; primary: true; busy: Hosting.joining; clicked => { Hosting.join(); } } }
+            if !Hosting.sel-joined && Hosting.here && Hosting.yours && (Hosting.state == "stopped" || Hosting.state == "starting"): VerticalLayout {
+                horizontal-stretch: 0; alignment: center;
+                Button { horizontal-stretch: 0; text: Hosting.state == "starting" ? "Starting" : "Start"; icon: "play"; primary: true; busy: Hosting.state == "starting"; clicked => { Hosting.start(); } }
+            }
+            if !Hosting.sel-joined && Hosting.state == "running" && Hosting.yours: VerticalLayout {
+                horizontal-stretch: 0; alignment: center;
+                Button { horizontal-stretch: 0; text: "Restart"; icon: "refresh"; clicked => { Hosting.restart(); } }
+            }
+            if !Hosting.sel-joined && Hosting.state != "stopped": VerticalLayout {
+                horizontal-stretch: 0; alignment: center;
+                Button { horizontal-stretch: 0; text: Hosting.state == "stopping" ? "Stopping" : "Stop"; icon: "stop"; busy: Hosting.state == "stopping"; clicked => { Hosting.stop(); } }
+            }
+        }
+        Text { text: Hosting.status; color: Theme.dim; font-size: 13.5px; wrap: word-wrap; }
+        if !Hosting.sel-joined && Hosting.here: HorizontalLayout {
+            spacing: 16px;
+            TabStrip { options: ["Console", "Worlds", "Files", "Members", "Backups", "Settings"]; current <=> Hosting.tab; changed(i) => { Hosting.tab-shown(i); } }
+            Text { horizontal-stretch: 1; text: Hosting.tab == 5 && Hosting.state != "stopped" ? "Changes count after a restart." : ""; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        }
+        if !Hosting.sel-joined && Hosting.here && Hosting.tab == 0: Console { vertical-stretch: 1; }
+        if !Hosting.sel-joined && Hosting.here && Hosting.tab == 1: Worlds { vertical-stretch: 1; }
+        if !Hosting.sel-joined && Hosting.here && Hosting.tab == 2: Files { vertical-stretch: 1; }
+        if !Hosting.sel-joined && Hosting.here && Hosting.tab == 3: Members { vertical-stretch: 1; }
+        if !Hosting.sel-joined && Hosting.here && Hosting.tab == 4: Backups { vertical-stretch: 1; }
+        if !Hosting.sel-joined && Hosting.here && Hosting.tab == 5: Options { vertical-stretch: 1; }
+        if !Hosting.sel-joined && !Hosting.here: HorizontalLayout { alignment: start; Button { text: "Delete"; danger: true; clicked => { Hosting.sheet = "delete"; } } }
+        if Hosting.sel-joined || !Hosting.here: Rectangle { vertical-stretch: 1; }
+    }
+}
+
+export component ServersPage inherits Rectangle {
+    property <length> top: 16px + title.preferred-height + 16px;
+    property <length> side: 40px;
+    property <length> list-w: clamp((root.width - 2 * side) * 0.28, 250px, 320px);
+    property <length> body-h: root.height - top - 24px;
+    title := PageTitle { x: root.side; y: 16px; width: root.width - 2 * root.side; title: "Servers"; }
+    if !Hosting.signed-in && Hosting.loaded && Hosting.own.length == 0: Solid {
+        x: root.side; y: root.top; width: root.width - 2 * root.side; height: root.body-h;
+        EmptyState {
+            width: parent.width; height: parent.height;
+            title: "Sign in to host a server"; body: "Your friends join with a name of its own instead of your IP address.";
+            Button { text: "Sign in"; primary: true; clicked => { Accounts.open-menu(); } }
+        }
+    }
+    if Hosting.signed-in || !Hosting.loaded || Hosting.own.length > 0: List { x: root.side; y: root.top; width: root.list-w; height: root.body-h; }
+    if Hosting.signed-in || !Hosting.loaded || Hosting.own.length > 0: Detail {
+        x: root.side + root.list-w + 16px; y: root.top;
+        width: root.width - 2 * root.side - root.list-w - 16px; height: root.body-h;
+    }
+}
+
+component Label inherits Text { color: Theme.dim; font-size: 12.5px; font-weight: 600; }
+
+component NewServerSheet inherits Sheet {
+    title: "New server";
+    sheet-width: 560px; sheet-height: Hosting.error != "" ? 610px : 574px;
+    close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Name"; }
+        n := TextField {
+            text <=> Hosting.new-name; placeholder: "steves-smp";
+            edited(t) => { self.text = Hosting.tidy-name(t); }
+            init => { self.focus-input(); }
+        }
+        Text { text: (Hosting.new-name == "" ? "steves-smp" : Hosting.new-name) + ".servers.minearcade.org"; color: Hosting.new-name == "" ? Theme.faint : Theme.dim; font-size: 12.5px; }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Type"; }
+        HorizontalLayout { alignment: start; Segmented { options: ["Vanilla", "Paper", "Fabric", "From an instance"]; current <=> Hosting.new-kind; } }
+        Text {
+            text: Hosting.new-kind == 0 ? "Minecraft's own server." : Hosting.new-kind == 1 ? "Runs faster and takes plugins. Anyone with plain Minecraft can join."
+                : Hosting.new-kind == 2 ? "For mods. Friends need the same mods." : "Copies its mods and their settings. Mods that only work for players are left out.";
+            color: Theme.dim; font-size: 12.5px;
+        }
+    }
+    if Hosting.new-kind == 3: VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Instance"; }
+        if Hosting.instances.length == 0: Text { height: 38px; text: "None of your instances can be hosted. It takes Fabric, Forge or NeoForge on Minecraft 1.18.2 or newer."; color: Theme.dim; font-size: 12.5px; wrap: word-wrap; vertical-alignment: center; }
+        if Hosting.instances.length > 0: Picker { options: Hosting.instances; current <=> Hosting.instance; menu-width: 340px; }
+    }
+    if Hosting.new-kind != 3: HorizontalLayout {
+        spacing: 16px; vertical-stretch: 0;
+        VerticalLayout {
+            spacing: 6px; horizontal-stretch: 1;
+            Label { text: "Minecraft version"; }
+            if Hosting.versions-state == "loading": HorizontalLayout { height: 38px; spacing: 8px; Spinner { y: 11px; } Text { text: "Loading versions"; color: Theme.dim; vertical-alignment: center; } }
+            if Hosting.versions-state == "error": Text { height: 38px; text: "Couldn't load the versions."; color: Theme.danger; vertical-alignment: center; }
+            if Hosting.versions-state == "ok": Picker { options: Hosting.versions; current <=> Hosting.version; menu-width: 200px; }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        HorizontalLayout {
+            Label { text: "Memory"; horizontal-stretch: 1; }
+            Text { text: (round(Hosting.new-memory / 512) / 2) + " GB"; color: Theme.text; font-size: 12.5px; font-weight: 650; }
+        }
+        Slider { minimum: 1024; maximum: Hosting.memory-top; value <=> Hosting.new-memory; moved(v) => { Hosting.new-memory = round(v / 512) * 512; } }
+    }
+    HorizontalLayout {
+        height: 30px; spacing: 12px; vertical-stretch: 0;
+        Toggle { y: 2px; on <=> Hosting.eula; }
+        Text { text: "I agree to Minecraft's EULA"; color: Theme.text; font-size: 13.5px; vertical-alignment: center; }
+        Link { text: "Read it"; clicked => { Hosting.read-eula(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hosting.error != "": Text { text: Hosting.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 8px; alignment: end; vertical-stretch: 0;
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button {
+            primary: true; text: Hosting.busy ? "Creating" : "Create server"; busy: Hosting.busy;
+            enabled: Hosting.eula && Hosting.new-name != "" && (Hosting.new-kind == 3 ? Hosting.instances.length > 0 : Hosting.versions-state == "ok");
+            clicked => { Hosting.create(); }
+        }
+    }
+}
+
+// A question with a line of text and its buttons.
+component Ask inherits Sheet {
+    in property <string> body;
+    sheet-width: 460px; sheet-height: Hosting.error != "" ? 236px : 196px;
+    close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+    Text { text: root.body; color: Theme.dim; wrap: word-wrap; vertical-stretch: 1; }
+    if Hosting.error != "": Text { text: Hosting.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    HorizontalLayout { alignment: end; spacing: 8px; vertical-stretch: 0; @children }
+}
+
+component NameSheet inherits Sheet {
+    in property <string> go;
+    in property <string> hint: Hosting.file-kind == 1 && root.kinds ? "plugins" : "config.yml";
+    in property <bool> kinds;
+    callback done();
+    sheet-width: 440px; sheet-height: (root.kinds ? 226px : 178px) + (Hosting.error != "" ? 30px : 0px);
+    close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+    if root.kinds: HorizontalLayout { alignment: start; vertical-stretch: 0; Segmented { options: ["File", "Folder"]; current <=> Hosting.file-kind; } }
+    TextField {
+        text <=> Hosting.file-name; placeholder: root.hint;
+        accepted => { root.done(); }
+        init => { self.focus-end(); }
+    }
+    if Hosting.error != "": Text { text: Hosting.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    HorizontalLayout {
+        alignment: end; spacing: 8px; vertical-stretch: 0;
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button { text: root.go; primary: true; busy: Hosting.busy; enabled: Hosting.file-name != ""; clicked => { root.done(); } }
+    }
+}
+
+component AddWorldSheet inherits Sheet {
+    title: "Add a world";
+    sheet-width: 540px; sheet-height: (Hosting.world-from == 0 ? 452px : 392px) + (Hosting.error != "" ? 38px : 0px);
+    close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+    HorizontalLayout { alignment: start; vertical-stretch: 0; Segmented { options: ["New world", "One of yours", "From a file"]; current <=> Hosting.world-from; } }
+    if Hosting.world-from == 1: VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "World"; }
+        if !Hosting.own-worlds-loaded: HorizontalLayout { height: 38px; spacing: 8px; Spinner { y: 11px; } Text { text: "Looking for your worlds"; color: Theme.dim; vertical-alignment: center; } }
+        if Hosting.own-worlds-loaded && Hosting.own-worlds.length == 0: Text { height: 38px; text: "None of your instances has a world yet."; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+        if Hosting.own-worlds-loaded && Hosting.own-worlds.length > 0: Picker { options: Hosting.own-worlds; current <=> Hosting.own-world; menu-width: 420px; }
+    }
+    if Hosting.world-from == 2: VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "World"; }
+        HorizontalLayout {
+            spacing: 8px; height: 38px;
+            Button { text: "Choose a zip"; enabled: !Hosting.busy; clicked => { Hosting.pick-world(false); } }
+            Button { text: "Choose a folder"; enabled: !Hosting.busy; clicked => { Hosting.pick-world(true); } }
+            Text { horizontal-stretch: 1; text: Hosting.world-file; color: Theme.dim; font-size: 13px; vertical-alignment: center; overflow: elide; }
+        }
+    }
+    VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Name"; }
+        TextField { text <=> Hosting.world-name; placeholder: Hosting.world-from == 0 ? "Skyblock" : "The name it has now"; init => { self.focus-input(); } }
+    }
+    if Hosting.world-from == 0: VerticalLayout {
+        spacing: 6px; vertical-stretch: 0;
+        Label { text: "Seed"; }
+        TextField { text <=> Hosting.world-seed; placeholder: "Leave empty for a random one"; }
+    }
+    if Hosting.world-from == 0: HorizontalLayout {
+        spacing: 12px; vertical-stretch: 0;
+        VerticalLayout { spacing: 6px; horizontal-stretch: 1; Label { text: "Type"; } Picker { options: ["Normal", "Flat", "Large biomes", "Amplified"]; current <=> Hosting.world-type; menu-width: 180px; } }
+        VerticalLayout { spacing: 6px; horizontal-stretch: 1; Label { text: "Game mode"; } Picker { options: ["Survival", "Creative", "Adventure", "Spectator"]; current <=> Hosting.world-mode; menu-width: 180px; } }
+        VerticalLayout { spacing: 6px; horizontal-stretch: 1; Label { text: "Difficulty"; } Picker { options: ["Peaceful", "Easy", "Normal", "Hard"]; current <=> Hosting.world-difficulty; menu-width: 180px; } }
+    }
+    Text {
+        text: Hosting.world-from == 0 ? "Minecraft makes it the first time you swap to it." : "It's copied, so your own stays as it is. Its game mode and difficulty come along.";
+        color: Theme.dim; font-size: 12.5px; wrap: word-wrap;
+    }
+    if Hosting.error != "": Text { text: Hosting.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 8px; alignment: end; vertical-stretch: 0;
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button {
+            primary: true; text: Hosting.busy ? (Hosting.world-from == 0 ? "Adding" : "Copying") : "Add"; busy: Hosting.busy;
+            enabled: Hosting.world-from == 0 ? Hosting.world-name != "" : Hosting.world-from == 1 ? Hosting.own-worlds.length > 0 : Hosting.world-file != "";
+            clicked => { Hosting.add-world(); }
+        }
+    }
+}
+
+export component HostingOverlays inherits Rectangle {
+    if Hosting.sheet == "add-world": AddWorldSheet { }
+    if Hosting.sheet == "world": Sheet {
+        title: Hosting.file-about;
+        sheet-width: 700px; sheet-height: 570px;
+        close => { Hosting.close-sheet(); }
+        Rectangle {
+            vertical-stretch: 1;
+            // the rows' text lines up with the title
+            Scroll { x: -16px; width: parent.width + 32px; height: parent.height; GameRows { first: true; } }
+        }
+        HorizontalLayout {
+            spacing: 8px; vertical-stretch: 0;
+            Text { horizontal-stretch: 1; text: Hosting.file-kind == 1 && Hosting.state != "stopped" ? "Changes count after a restart." : "Saved as you change them."; color: Theme.dim; font-size: 12.5px; vertical-alignment: center; }
+            Button { horizontal-stretch: 0; text: "Done"; primary: true; clicked => { Hosting.close-sheet(); } }
+        }
+    }
+    if Hosting.sheet == "rename-world": NameSheet { title: "Rename this world"; go: "Rename"; hint: "Skyblock"; done => { Hosting.rename-world(); } }
+    if Hosting.sheet == "delete-world": Ask {
+        title: "Delete this world?";
+        body: Hosting.has-bin ? "\"" + Hosting.file-about + "\" goes to the Recycle Bin. Backups of it stay." : "\"" + Hosting.file-about + "\" is deleted for good. This can't be undone. Backups of it stay.";
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button { text: "Delete"; danger: true; busy: Hosting.busy; clicked => { Hosting.delete-world(); } }
+    }
+    if Hosting.sheet == "new-file": NameSheet { title: "New"; go: "Create"; kinds: true; done => { Hosting.make-file(); } }
+    if Hosting.sheet == "rename-file": NameSheet { title: "Rename"; go: "Rename"; done => { Hosting.rename-file(); } }
+    if Hosting.sheet == "delete-file": Ask {
+        title: "Delete it?";
+        body: Hosting.has-bin ? Hosting.file-about + " goes to the Recycle Bin." : Hosting.file-about + " is deleted for good. This can't be undone.";
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button { text: "Delete"; danger: true; busy: Hosting.busy; clicked => { Hosting.delete-file(); } }
+    }
+    if Hosting.sheet == "unsaved": Ask {
+        title: "Save your changes?";
+        body: Hosting.open-name + " has changes that aren't saved yet.";
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button { text: "Don't save"; danger: true; enabled: !Hosting.busy; clicked => { Hosting.drop-changes(); } }
+        Button { text: "Save"; primary: true; busy: Hosting.busy; clicked => { Hosting.save-first(); } }
+    }
+    if Hosting.sheet == "changed": Ask {
+        title: "This file has changed";
+        body: "The server or another program changed " + Hosting.open-name + " while you had it open. Which version should stay?";
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button { text: "Load theirs"; enabled: !Hosting.busy; clicked => { Hosting.take-theirs(); } }
+        Button { text: "Keep mine"; primary: true; busy: Hosting.busy; clicked => { Hosting.keep-mine(); } }
+    }
+    if Hosting.sheet == "restore": Ask {
+        title: Hosting.state == "stopped" ? "Go back to this world?" : "Stop the server first";
+        body: Hosting.state == "stopped" ? "The world goes back to how it was " + Hosting.file-when + ". The one you have now is backed up first, so you can undo this." : "A backup can only be put back while the server is stopped.";
+        Button { text: Hosting.state == "stopped" ? "Cancel" : "Close"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        if Hosting.state == "stopped": Button { text: "Restore"; primary: true; busy: Hosting.busy; clicked => { Hosting.restore(); } }
+    }
+    if Hosting.sheet == "drop-backup": Ask {
+        title: "Delete this backup?";
+        body: "The one from " + Hosting.file-when + " is deleted for good. This can't be undone.";
+        Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+        Button { text: "Delete"; danger: true; busy: Hosting.busy; clicked => { Hosting.drop-backup(); } }
+    }
+    if Hosting.sheet == "new": NewServerSheet { }
+    if Hosting.sheet == "add": Sheet {
+        title: "Add someone";
+        sheet-width: 440px; sheet-height: 560px;
+        close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+        VerticalLayout {
+            spacing: 6px; vertical-stretch: 0;
+            Label { text: "By Minecraft name"; }
+            HorizontalLayout {
+                spacing: 8px;
+                TextField { horizontal-stretch: 1; text <=> Hosting.add-name; placeholder: "Steve"; accepted => { Hosting.add-by-name(); } }
+                Button { horizontal-stretch: 0; text: "Add"; primary: true; busy: Hosting.busy; enabled: Hosting.add-name != ""; clicked => { Hosting.add-by-name(); } }
+            }
+            Text { text: "They don't need Orbit to join."; color: Theme.dim; font-size: 12.5px; }
+        }
+        Label { text: "Your friends"; vertical-stretch: 0; }
+        Rectangle {
+            vertical-stretch: 1; border-radius: 18px; background: #000000.with-alpha(0.14);
+            if Hosting.picks.length == 0: EmptyState { width: parent.width; height: parent.height; title: "Nobody left to add"; body: "Everyone on your friends list is a member already, or the list is empty."; }
+            Scroll {
+                VerticalLayout {
+                    padding: 6px; spacing: 2px; alignment: start;
+                    for p in Hosting.picks: PickRow { p: p; trail: "Add"; clicked => { if (!Hosting.busy) { Hosting.add-member(p.uuid); } } }
+                }
+            }
+        }
+        if Hosting.error != "": Text { text: Hosting.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+    }
+    if Hosting.sheet == "delete": Sheet {
+        title: "Delete " + Hosting.sel + "?";
+        sheet-width: 460px; sheet-height: Hosting.error != "" ? 246px : 216px;
+        close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+        Text { text: Hosting.here ? "Its worlds, backups, plugins, mods and address are deleted for good. This can't be undone." : "Its address is given up. Files on the PC it was made on stay there."; color: Theme.dim; wrap: word-wrap; vertical-stretch: 1; }
+        if Hosting.error != "": Text { text: Hosting.error; color: Theme.danger; font-size: 12.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Cancel"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+            Button { text: "Delete server"; danger: true; busy: Hosting.busy; clicked => { Hosting.delete(); } }
+        }
+    }
+    if Hosting.sheet == "close": Sheet {
+        title: "Stop your server and close?";
+        sheet-width: 460px; sheet-height: 216px;
+        close => { if (!Hosting.busy) { Hosting.close-sheet(); } }
+        Text { text: Hosting.busy ? "Saving the world…" : Hosting.closing + " runs inside Orbit. Everyone playing is sent out, and the world is saved."; color: Theme.dim; wrap: word-wrap; vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            Button { text: "Keep it open"; enabled: !Hosting.busy; clicked => { Hosting.close-sheet(); } }
+            Button { text: "Stop and close"; primary: true; busy: Hosting.busy; clicked => { Hosting.stop-and-close(); } }
+        }
+    }
+}

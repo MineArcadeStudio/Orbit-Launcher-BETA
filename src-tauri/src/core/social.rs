@@ -20,6 +20,7 @@ use crate::error::{LauncherError, Result};
 /// The friends and cosmetics server. HTTPS only: over plain HTTP anyone on the player's network
 /// could read the messages and the sign-in, or change the challenge.
 const SERVER: &str = "https://orbit-social.minearcade.org";
+pub const CANT_REACH_HOSTING: &str = "Can't reach Orbit's hosting server right now.";
 const MOJANG_JOIN: &str = "https://sessionserver.mojang.com/session/minecraft/join";
 /// What a request to a route the server doesn't have (yet) fails with.
 pub(crate) const NEEDS_UPDATE: &str = "Orbit's friends server needs an update.";
@@ -74,6 +75,11 @@ impl Social {
         self.send(http, account, method, None, path, body).await
     }
 
+    /// Any method at `target` (the hosting server), which checks the sign-in with the friends server like Party Chat's.
+    pub async fn request_at(&self, http: &reqwest::Client, account: &Account, method: reqwest::Method, target: &str, path: &str) -> Result<Value> {
+        self.send(http, account, method, Some(target), path, None).await
+    }
+
     async fn send(
         &self,
         http: &reqwest::Client,
@@ -101,7 +107,7 @@ impl Social {
                 request = request.body(body.clone());
             }
             let response = request.send().await.map_err(|_| match target {
-                Some(_) => LauncherError::msg("Can't reach Party Chat right now."),
+                Some(_) => unreachable_target(path),
                 None => unreachable_server(),
             })?;
             let status = response.status();
@@ -113,6 +119,8 @@ impl Social {
             let json: Value = match serde_json::from_str(&text) {
                 Ok(json) => json,
                 // An old cosmetics server without these routes answers with a 404 page.
+                // Cloudflare's own error page: the server behind it is off.
+                Err(_) if target.is_some() && status.is_server_error() => return Err(unreachable_target(path)),
                 Err(_) if status.as_u16() == 404 => return Err(LauncherError::msg(NEEDS_UPDATE)),
                 Err(_) => return Err(LauncherError::msg(format!("Friends server error ({status})"))),
             };
@@ -124,6 +132,10 @@ impl Social {
         }
         Err(LauncherError::msg("Couldn't sign in to Orbit's friends server."))
     }
+}
+
+fn unreachable_target(path: &str) -> LauncherError {
+    LauncherError::msg(if path.starts_with("/servers") { CANT_REACH_HOSTING } else { "Can't reach Party Chat right now." })
 }
 
 fn unreachable_server() -> LauncherError {

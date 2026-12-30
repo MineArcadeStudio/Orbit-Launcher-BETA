@@ -333,8 +333,12 @@ pub async fn party_voice_send_with(state: &AppState, seq: u16, data: &[u8]) -> R
 mod denoise_tests {
     use super::party_denoise;
 
+    /// There's one denoiser, as there's one microphone: these tests take turns with it.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn rnnoise_takes_out_steady_noise() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         // Two seconds of flat white hiss, the hardest kind for RNNoise (it does far better on fans, hum and typing:
         // about 27 dB on a mixed clip). After a moment to settle it should still be clearly quieter.
         let mut seed: u32 = 7;
@@ -360,6 +364,7 @@ mod denoise_tests {
 
     #[test]
     fn a_short_tail_passes_through() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let output = party_denoise(vec![0.25; 500], true);
         assert_eq!(output.len(), 500);
         assert_eq!(&output[480..], &[0.25; 20]);

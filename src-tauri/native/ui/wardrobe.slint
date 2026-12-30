@@ -190,7 +190,7 @@ export component NewsCarousel inherits Glass {
     // a call takes this corner
     visible: count > 0 && !Party.active && Party.invites.length == 0;
     Timer { interval: 8s; running: root.count > 1 && !root.hovered; triggered => { root.at = mod(root.at + 1, root.count); } }
-    ta := TouchArea { clicked => { Nav.show("news"); } mouse-cursor: pointer; }
+    ta := TouchArea { clicked => { News.read(News.entries[root.at].url); Nav.show("news"); } mouse-cursor: pointer; }
     for e[i] in News.entries: VerticalLayout {
         x: 18px; y: 14px; width: root.width - 36px; height: root.height - 28px;
         visible: i < root.count && self.opacity > 0.01;

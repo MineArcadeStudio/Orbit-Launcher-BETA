@@ -12,6 +12,8 @@ export global WhatsNew {
     // Whether the artwork is this version's; without it the version is just written out.
     in property <bool> has-art;
     in property <[NoteRow]> rows;
+    // Again, from Settings.
+    callback show();
     // Seen: not shown again for this version.
     callback done();
 }
@@ -69,7 +71,13 @@ export component WhatsNewScreen inherits Rectangle {
         moved => { if (self.pressed && (abs(self.mouse-x - self.pressed-x) > 3px || abs(self.mouse-y - self.pressed-y) > 3px)) { root.drag(); } }
         scroll-event(e) => { if (root.aside && e.delta-y != 0) { list.glide-y(e.delta-y); return accept; } reject }
     }
-    keys := FocusScope { key-pressed(e) => { root.next(); accept } }
+    // Only the keys that mean "go on": Shift, Alt or a volume key used to close it unread.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Escape || e.text == " ") { root.next(); return accept; }
+            reject
+        }
+    }
     init => { keys.focus(); }
 
     if WhatsNew.has-art: Rectangle {

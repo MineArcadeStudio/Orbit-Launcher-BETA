@@ -803,6 +803,11 @@ fn group_unread(s: &St, g: &GroupData) -> i32 {
 // ---------------------------------------------------------------- drawing
 
 /// Draw everything again soon (many changes in a row draw once).
+/// Every friend: (uuid, name).
+pub fn names() -> Vec<(String, String)> {
+    st(|s| s.friends.iter().map(|f| (f.uuid.clone(), f.name.clone())).collect())
+}
+
 pub(crate) fn redraw() {
     if DIRTY.with(|d| d.replace(true)) {
         return;

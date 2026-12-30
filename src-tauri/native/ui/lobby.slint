@@ -272,9 +272,13 @@ export component LobbyPage inherits Rectangle {
     animate p { duration: Theme.reduce-motion ? 0ms : 520ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     changed p => { World.depth = self.p; }
     init => { World.depth = self.p; }
-    // coming back starts at the top, with nothing open
+    // Coming back starts at the top, with nothing open. From an instance's page it's where you left: the list.
     property <bool> here: Nav.page == "play";
-    changed here => { if (!self.here) { self.section = 0; self.menu = ""; } }
+    property <string> at: Nav.page;
+    changed at => {
+        if (self.at != "play" && self.at != "instance") { self.section = 0; }
+        if (!self.here) { self.menu = ""; } else if (self.section == 1) { Lobby.load-worlds(); }
+    }
 
     // Wheel: down to your instances, up back to the lobby. Clicking empty space closes menus.
     TouchArea {

@@ -8,7 +8,7 @@ use serde_json::Value;
 pub const LAUNCHER_REPO: &str = "MineArcadeStudio/Orbit-Launcher";
 pub const CLIENT_REPO: &str = "MineArcadeStudio/OrbitClient";
 const FEEDS: [(&str, &str); 2] = [(LAUNCHER_REPO, "Launcher"), (CLIENT_REPO, "Orbit Client")];
-const KINDS: [&str; 3] = ["News", "Launcher", "Orbit Client"];
+pub const KINDS: [&str; 3] = ["News", "Launcher", "Orbit Client"];
 /// Anything longer is cut; GitHub has the rest.
 const BODY_LIMIT: usize = 40_000;
 
@@ -345,21 +345,6 @@ pub fn blocks(body: &str) -> Vec<Block> {
     }
     flush(&mut out, &mut lines, &mut run);
     out
-}
-
-/// How many blocks a closed card shows: about a short paragraph's worth, at least one.
-pub fn preview_len(blocks: &[Block]) -> usize {
-    let mut chars = 0;
-    for (i, (_, text)) in blocks.iter().enumerate() {
-        if i > 0 && chars + text.len() > 420 {
-            return i;
-        }
-        chars += text.len();
-        if chars > 420 {
-            return i + 1;
-        }
-    }
-    blocks.len()
 }
 
 #[cfg(test)]

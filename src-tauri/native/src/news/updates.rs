@@ -1,4 +1,4 @@
-//! Updates: the launcher's own (public latest.json feeds, download with progress, install when the
+//! What Settings > Updates shows: the launcher's own (public latest.json feeds, download with progress, install when the
 //! player says so) and Orbit Client's (a new release for the instances that have it).
 
 use std::cell::RefCell;
@@ -15,7 +15,7 @@ use orbit_launcher_lib::core::path_security::is_safe_filename;
 use slint::Global;
 
 use crate::ctx::{self, App};
-use crate::{AppWindow, News};
+use crate::{AppWindow, News, Prefs, Shell};
 
 thread_local! {
     static LAUNCHER: RefCell<Option<NativeUpdate>> = const { RefCell::new(None) };
@@ -24,6 +24,9 @@ thread_local! {
     static CLIENT: RefCell<Option<(String, Vec<(String, String)>)>> = const { RefCell::new(None) };
     static CLIENT_TOASTED: RefCell<String> = const { RefCell::new(String::new()) };
     static TIMER: slint::Timer = slint::Timer::default();
+    /// When both were last looked for, and what's still being asked.
+    static CHECKED: std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>> = const { std::cell::Cell::new(None) };
+    static ASKING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The running build's version. Debug builds can pretend to be older to try the update path.
@@ -37,9 +40,67 @@ pub fn current_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// Updates waiting, for the News dot.
-pub fn pending() -> i32 {
-    LAUNCHER.with(|l| l.borrow().is_some() as i32) + CLIENT.with(|c| c.borrow().is_some() as i32)
+/// A new update was found: the Settings tab says so until Updates has been open.
+fn new_update(ui: &AppWindow) {
+    Shell::get(ui).set_update_waiting(!looking(ui));
+}
+
+/// Is Settings > Updates on screen?
+fn looking(ui: &AppWindow) -> bool {
+    crate::Nav::get(ui).get_page() == "settings" && Prefs::get(ui).get_section() == "updates"
+}
+
+fn show_updates(ui: &AppWindow) {
+    Prefs::get(ui).set_section("updates".into());
+    if crate::Nav::get(ui).get_page() == "settings" {
+        opened_section(ui);
+    } else {
+        crate::Nav::get(ui).invoke_show("settings".into());
+    }
+}
+
+fn opened_section(ui: &AppWindow) {
+    Prefs::get(ui).invoke_show_section("updates".into());
+}
+
+/// Settings > Updates was opened. What it says is at most ten minutes old.
+pub fn opened(app: &Arc<App>, ui: &AppWindow) {
+    Shell::get(ui).set_update_waiting(false);
+    say_when(ui);
+    if CHECKED.with(|c| c.get()).is_none_or(|t| (chrono::Utc::now() - t).num_minutes() >= 10) {
+        check_now(app);
+    }
+}
+
+/// Looks for both, now.
+pub fn check_now(app: &Arc<App>) {
+    check_launcher(app, false);
+    check_client(app, false);
+}
+
+fn asking(ui: &AppWindow, by: i32) {
+    let left = ASKING.with(|a| {
+        a.set(a.get().saturating_add_signed(by));
+        a.get()
+    });
+    News::get(ui).set_checking(left > 0);
+}
+
+fn say_when(ui: &AppWindow) {
+    let said = CHECKED.with(|c| c.get()).map(|t| format!("You have the newest version. Checked {}.", ctx::ago(&t.to_rfc3339())));
+    if let Some(said) = said {
+        News::get(ui).set_launcher_idle(said.into());
+    }
+}
+
+/// Beta testers and others are offered different versions.
+pub fn other_channel(app: &Arc<App>, ui: &AppWindow) {
+    let news = News::get(ui);
+    if ["available", "failed"].contains(&news.get_launcher_stage().as_str()) {
+        LAUNCHER.with(|l| *l.borrow_mut() = None);
+        news.set_launcher_stage("".into());
+    }
+    check_now(app);
 }
 
 pub fn init(app: &Arc<App>, ui: &AppWindow) {
@@ -55,6 +116,10 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     {
         let app = app.clone();
         news.on_update_client(move || update_client(&app));
+    }
+    {
+        let app = app.clone();
+        news.on_check_now(move || check_now(&app));
     }
 
     // Shortly after startup (if the player wants that), then Orbit Client every 30 minutes.
@@ -83,22 +148,41 @@ fn launcher_status(u: &NativeUpdate) -> String {
 
 /// Look for a newer launcher. `startup` says so with a notification too.
 pub fn check_launcher(app: &Arc<App>, startup: bool) {
-    if LAUNCHER.with(|l| l.borrow().is_some()) {
+    let Some(ui) = app.weak.upgrade() else { return };
+    // one that's downloading or downloaded stays
+    if ["downloading", "ready"].contains(&News::get(&ui).get_launcher_stage().as_str()) {
         return;
     }
+    asking(&ui, 1);
     let app2 = app.clone();
     let current = current_version();
     app.spawn(async move { updater::native_check(&app2.state, &current).await.map_err(ctx::err) }, move |ui, found| {
+        asking(ui, -1);
+        let news = News::get(ui);
+        if ["downloading", "ready"].contains(&news.get_launcher_stage().as_str()) {
+            return;
+        }
         let update = match found {
             Ok(Some(u)) => u,
-            Ok(None) => return,
+            Ok(None) => {
+                CHECKED.with(|c| c.set(Some(chrono::Utc::now())));
+                LAUNCHER.with(|l| *l.borrow_mut() = None);
+                news.set_launcher_stage("".into());
+                say_when(ui);
+                return;
+            }
             Err(e) => {
                 log::warn!("news: launcher update check failed: {e}");
+                news.set_launcher_idle("Couldn't check for updates. Are you online?".into());
                 return;
             }
         };
+        CHECKED.with(|c| c.set(Some(chrono::Utc::now())));
+        let known = LAUNCHER.with(|l| l.borrow().as_ref().is_some_and(|k| k.version == update.version));
+        if known {
+            return;
+        }
         log::info!("news: Orbit Launcher {} is available", update.version);
-        let news = News::get(ui);
         news.set_launcher_stage("available".into());
         news.set_launcher_version(update.version.clone().into());
         news.set_launcher_current(update.current_version.clone().into());
@@ -106,7 +190,7 @@ pub fn check_launcher(app: &Arc<App>, startup: bool) {
         let title = if update.downgrade { format!("Go back to Orbit Launcher {}", update.version) } else { format!("Orbit Launcher {} is out", update.version) };
         let body = format!("You have {}.", update.current_version);
         LAUNCHER.with(|l| *l.borrow_mut() = Some(update));
-        super::new_update(ui);
+        new_update(ui);
         if startup {
             let action: Rc<dyn Fn(&AppWindow)> = Rc::new(|ui: &AppWindow| News::get(ui).invoke_update_launcher());
             ctx::toast_with(ui, "info", &title, &body, "Update", Some(action));
@@ -124,7 +208,7 @@ fn download(app: &Arc<App>) {
     news.set_launcher_stage("downloading".into());
     news.set_launcher_progress(-1.0);
     news.set_launcher_status("Starting the download…".into());
-    show_news(&ui);
+    show_updates(&ui);
 
     let app2 = app.clone();
     let weak = app.weak.clone();
@@ -180,13 +264,6 @@ fn download(app: &Arc<App>) {
     );
 }
 
-fn show_news(ui: &AppWindow) {
-    let nav = crate::Nav::get(ui);
-    if nav.get_page() != "news" {
-        nav.invoke_show("news".into());
-    }
-}
-
 fn install(app: &Arc<App>) {
     let Some(ui) = app.weak.upgrade() else { return };
     let news = News::get(&ui);
@@ -194,6 +271,10 @@ fn install(app: &Arc<App>) {
         news.set_confirm_install(false);
         return;
     };
+    if crate::servers::in_the_way(&ui) {
+        news.set_confirm_install(false);
+        return;
+    }
     news.set_installing(true);
     match updater::native_run_installer(&path, &update.current_version, &update.version) {
         Ok(true) => {
@@ -258,8 +339,15 @@ fn has_jar_for(release: &serde_json::Value, game_version: &str) -> bool {
     jars.iter().any(|n| n.ends_with(&suffix)) || jars.iter().any(|n| !n.contains('+'))
 }
 
-/// The newest Orbit Client release tag and the instances that should get it.
-async fn client_due(app: &App) -> Result<Option<(String, Vec<(String, String)>)>, String> {
+enum Client {
+    NotUsed,
+    /// (instances that have it, its newest version)
+    Newest(usize, String),
+    /// (release tag, instances that should get it)
+    Due(String, Vec<(String, String)>),
+}
+
+async fn client_now(app: &App) -> Result<Client, String> {
     let state = &app.state;
     let tracked: Vec<_> = state
         .instances
@@ -271,8 +359,9 @@ async fn client_due(app: &App) -> Result<Option<(String, Vec<(String, String)>)>
         .cloned()
         .collect();
     if tracked.is_empty() {
-        return Ok(None);
+        return Ok(Client::NotUsed);
     }
+    let have = tracked.len();
     let stable = get_json::<serde_json::Value>(&state.http, CLIENT_STABLE).await;
     let release = if state.settings.read().await.beta_tester {
         match (stable, get_json::<serde_json::Value>(&state.http, CLIENT_BETA).await) {
@@ -286,7 +375,7 @@ async fn client_due(app: &App) -> Result<Option<(String, Vec<(String, String)>)>
     } else {
         stable.map_err(ctx::err)?
     };
-    let Some(tag) = release.get("tag_name").and_then(|t| t.as_str()).map(String::from) else { return Ok(None) };
+    let Some(tag) = release.get("tag_name").and_then(|t| t.as_str()).map(String::from) else { return Err("The newest release has no version.".into()) };
     let mut due = Vec::new();
     for instance in tracked {
         let Some(current) = instance.installed_projects.iter().find(|p| p.project_id == orbit::PROJECT_ID) else { continue };
@@ -297,7 +386,7 @@ async fn client_due(app: &App) -> Result<Option<(String, Vec<(String, String)>)>
             due.push((instance.id.clone(), instance.name.clone()));
         }
     }
-    Ok(if due.is_empty() { None } else { Some((tag, due)) })
+    Ok(if due.is_empty() { Client::Newest(have, tag) } else { Client::Due(tag, due) })
 }
 
 /// "A", "A and B", "A, B and C".
@@ -314,32 +403,44 @@ pub fn check_client(app: &Arc<App>, notify: bool) {
     if News::get(&ui).get_client_stage() == "updating" {
         return;
     }
+    asking(&ui, 1);
     let app2 = app.clone();
-    app.spawn(async move { client_due(&app2).await }, move |ui, result| {
+    app.spawn(async move { client_now(&app2).await }, move |ui, result| {
+        asking(ui, -1);
         let news = News::get(ui);
+        if news.get_client_stage() == "updating" {
+            return;
+        }
         match result {
-            Ok(Some((tag, due))) => {
+            Ok(Client::Due(tag, due)) => {
                 let where_ = names(&due.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>());
                 news.set_client_stage("available".into());
                 news.set_client_version(tag.trim_start_matches('v').into());
                 news.set_client_where(where_.clone().into());
                 CLIENT.with(|c| *c.borrow_mut() = Some((tag.clone(), due)));
-                super::refresh_dot(ui);
                 let first_time = CLIENT_TOASTED.with(|t| std::mem::replace(&mut *t.borrow_mut(), tag.clone()) != tag);
                 if first_time {
-                    super::new_update(ui);
+                    new_update(ui);
                 }
                 if notify && first_time {
                     let action: Rc<dyn Fn(&AppWindow)> = Rc::new(|ui: &AppWindow| News::get(ui).invoke_update_client());
                     ctx::toast_with(ui, "info", &format!("Orbit Client {} is out", tag.trim_start_matches('v')), &format!("For {where_}."), "Update", Some(action));
                 }
             }
-            Ok(None) => {
+            Ok(now) => {
                 news.set_client_stage("".into());
                 CLIENT.with(|c| *c.borrow_mut() = None);
-                super::refresh_dot(ui);
+                let (title, said) = match now {
+                    Client::Newest(n, tag) => (format!("Version {}", tag.trim_start_matches('v')), if n == 1 { "The instance that has it is up to date.".to_string() } else { format!("The {n} instances that have it are up to date.") }),
+                    _ => ("Not installed".into(), "None of your instances has it. You can add it on an instance's page.".into()),
+                };
+                news.set_client_idle_title(title.into());
+                news.set_client_idle(said.into());
             }
-            Err(e) => log::warn!("news: Orbit Client update check failed: {e}"),
+            Err(e) => {
+                log::warn!("news: Orbit Client update check failed: {e}");
+                news.set_client_idle("Couldn't check for updates. Are you online?".into());
+            }
         }
     });
 }
@@ -390,7 +491,9 @@ fn update_client(app: &Arc<App>) {
             if let Some(e) = failed.first() {
                 ctx::toast(ui, "error", "Orbit Client didn't update", e);
             }
-            super::refresh_dot(ui);
+            if let Some(app) = super::APP.with(|a| a.borrow().clone()) {
+                check_client(&app, false);
+            }
         },
     );
 }

@@ -688,6 +688,9 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             if keep_pointer && matches!(event, WindowEvent::CursorLeft { .. }) {
                 return EventResult::PreventDefault;
             }
+            if matches!(event, WindowEvent::MouseInput { state, .. } if state.is_pressed()) {
+                crate::editor::clicked_beside();
+            }
             if let WindowEvent::Resized(size) = event {
                 crate::fit_zoom(win, size.width, size.height);
             }

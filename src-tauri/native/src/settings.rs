@@ -40,6 +40,7 @@ fn the_app() -> Option<Arc<App>> {
 struct NativePrefs {
     reduce_motion: bool,
     reduce_transparency: bool,
+    square_corners: bool,
     /// Some(true) the graphics card, Some(false) the built-in graphics, None not chosen (the card).
     gpu: Option<bool>,
 }
@@ -111,7 +112,7 @@ fn load_native(app: &App) -> NativePrefs {
         Some("integrated") => Some(false),
         _ => None,
     };
-    NativePrefs { reduce_motion: flag("reduceMotion"), reduce_transparency: flag("reduceTransparency"), gpu }
+    NativePrefs { reduce_motion: flag("reduceMotion"), reduce_transparency: flag("reduceTransparency"), square_corners: flag("squareCorners"), gpu }
 }
 
 fn save_native(app: &App, prefs: NativePrefs) -> std::io::Result<()> {
@@ -119,6 +120,7 @@ fn save_native(app: &App, prefs: NativePrefs) -> std::io::Result<()> {
     let mut json = native_json(app);
     json["reduceMotion"] = prefs.reduce_motion.into();
     json["reduceTransparency"] = prefs.reduce_transparency.into();
+    json["squareCorners"] = prefs.square_corners.into();
     if let Some(dedicated) = prefs.gpu {
         json["gpu"] = (if dedicated { "dedicated" } else { "integrated" }).into();
     }
@@ -169,6 +171,7 @@ fn show(ui: &AppWindow, app: &App) {
     let native = load_native(app);
     p.set_reduce_motion(native.reduce_motion);
     p.set_reduce_transparency(native.reduce_transparency);
+    p.set_rounded(!native.square_corners);
     p.set_gpu(native.gpu.unwrap_or(true) as i32);
     p.set_noise(voice_prefs(app).noise);
     p.set_loaded(true);
@@ -216,15 +219,16 @@ fn set_bool(ui: &AppWindow, app: &Arc<App>, key: &str, v: bool) {
                     false,
                 );
             } else if change(ui, app, |s| s.beta_tester = false) {
+                crate::news::updates::other_channel(app, ui);
                 ctx::toast(ui, "success", "Beta tester is off", "The stable release is offered from now on. Orbit Client goes back to stable at your next launch.");
             }
         }
-        "reduce-motion" | "reduce-transparency" => {
+        "reduce-motion" | "reduce-transparency" | "rounded" => {
             let mut native = load_native(app);
-            if key == "reduce-motion" {
-                native.reduce_motion = v;
-            } else {
-                native.reduce_transparency = v;
+            match key {
+                "reduce-motion" => native.reduce_motion = v,
+                "reduce-transparency" => native.reduce_transparency = v,
+                _ => native.square_corners = !v,
             }
             apply_appearance(ui, native);
             if let Err(e) = save_native(app, native) {
@@ -240,6 +244,7 @@ fn apply_appearance(ui: &AppWindow, native: NativePrefs) {
     let t = Theme::get(ui);
     t.set_reduce_motion(native.reduce_motion);
     t.set_reduce_transparency(native.reduce_transparency);
+    crate::corners::apply(ui, native.square_corners);
 }
 
 fn set_number(ui: &AppWindow, app: &Arc<App>, key: &str, v: f32) {
@@ -650,7 +655,8 @@ fn open_section(app: &Arc<App>, section: &str) {
                 load_java(app);
             }
         }
-        "game" => load_pools(&ui, app),
+        "shared" => load_pools(&ui, app),
+        "updates" => crate::news::updates::opened(app, &ui),
         "voice" => load_voice(app),
         "skin" => load_skin(app),
         "accounts" => crate::account::refresh(app),
@@ -734,12 +740,17 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
     let a = app.clone();
     p.on_gpu_chosen(move |dedicated| {
         if let Some(ui) = a.weak.upgrade() {
-            if set_gpu(&ui, &a, dedicated) {
+            if set_gpu(&ui, &a, dedicated) && !crate::servers::in_the_way(&ui) {
                 crate::gpu::restart();
             }
         }
     });
-    p.on_restart(crate::gpu::restart);
+    let a = app.clone();
+    p.on_restart(move || {
+        if a.weak.upgrade().is_none_or(|ui| !crate::servers::in_the_way(&ui)) {
+            crate::gpu::restart();
+        }
+    });
     let a = app.clone();
     p.on_set_text(move |key, text| set_text(&a, &key, &text));
 
@@ -830,6 +841,7 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         if purpose == "beta" {
             if change(&ui, &a, |s| s.beta_tester = true) {
                 Prefs::get(&ui).set_beta_tester(true);
+                crate::news::updates::other_channel(&a, &ui);
                 ctx::toast(&ui, "success", "You're a beta tester", "Beta builds are offered when there's one newer than yours. Orbit Client updates at your next launch.");
             }
         } else if purpose == "forget" {

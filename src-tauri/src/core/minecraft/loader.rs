@@ -349,17 +349,15 @@ fn sha1_line(text: &str) -> Option<String> {
     (hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
 }
 
-/// Forge / NeoForge: download the installer jar and run it headlessly.
-#[allow(clippy::too_many_arguments)]
-async fn run_installer(
+/// Forge / NeoForge: the installer jar, downloaded and checked.
+async fn fetch_installer(
     http: &reqwest::Client,
     paths: &AppPaths,
     kind: LoaderKind,
     game_version: &str,
     loader_version: &str,
-    java: &Path,
-    sink: ProgressSink,
-) -> Result<()> {
+    sink: &ProgressSink,
+) -> Result<PathBuf> {
     let (url, file_name) = match kind {
         LoaderKind::Forge => {
             let maven = forge_maven_version(http, game_version, loader_version).await;
@@ -387,7 +385,7 @@ async fn run_installer(
                 format!("neoforge-{loader_version}-installer.jar"),
             )
         }
-        _ => unreachable!(),
+        _ => return Err(LauncherError::Unsupported(format!("an installer for {}", kind.as_str()))),
     };
 
     let installer = paths.cache_dir().join(file_name);
@@ -398,6 +396,53 @@ async fn run_installer(
     // The installer is a program we run, so it must match the checksum its Maven lists, also when it's already here.
     let sha1 = maven_sha1(http, &url).await?;
     download_one(http, &DownloadSpec::new(url, &installer).with_sha1(sha1), &|_| {}).await?;
+    Ok(installer)
+}
+
+/// Forge / NeoForge: has the installer make a server in `dir` (it fetches Minecraft's server from Mojang itself).
+#[allow(clippy::too_many_arguments)]
+pub async fn install_server(
+    http: &reqwest::Client,
+    paths: &AppPaths,
+    kind: LoaderKind,
+    game_version: &str,
+    loader_version: &str,
+    java: &Path,
+    dir: &Path,
+    sink: &ProgressSink,
+) -> Result<()> {
+    let installer = fetch_installer(http, paths, kind, game_version, loader_version, sink).await?;
+    sink(crate::core::download::Progress::new("install", format!("Making the {} server…", kind.as_str())));
+    let output = crate::core::no_console(&mut tokio::process::Command::new(java))
+        .arg("-jar")
+        .arg(&installer)
+        .arg("--installServer")
+        .arg(dir)
+        // it writes its log where it runs
+        .current_dir(dir)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| LauncherError::msg(format!("Couldn't run the installer: {e}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    Err(LauncherError::msg(format!("The {} installer failed. {}", kind.as_str(), said.lines().last().unwrap_or(""))))
+}
+
+/// Forge / NeoForge: download the installer jar and run it headlessly.
+#[allow(clippy::too_many_arguments)]
+async fn run_installer(
+    http: &reqwest::Client,
+    paths: &AppPaths,
+    kind: LoaderKind,
+    game_version: &str,
+    loader_version: &str,
+    java: &Path,
+    sink: ProgressSink,
+) -> Result<()> {
+    let installer = fetch_installer(http, paths, kind, game_version, loader_version, &sink).await?;
 
     let id = profile_id(kind, game_version, loader_version);
 

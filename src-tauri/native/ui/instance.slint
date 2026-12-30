@@ -559,13 +559,15 @@ component ShotsTab inherits Rectangle {
 
 component LogsTab inherits Rectangle {
     property <bool> follow: true;
+    property <length> last-y;
+    function to-end() { if (root.follow) { lv.content-y = min(0px, lv.visible-height - lv.content-height); } }
     VerticalLayout {
         padding: 16px; padding-bottom: 12px; spacing: 10px;
         HorizontalLayout {
             height: 38px; spacing: 10px;
             if InstPage.running: VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.text; } }
             Text { text: InstPage.log-note; color: Theme.dim; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-            if !root.follow && InstPage.log-count > 0: Btn { text: "Jump to end"; icon: "down"; clicked => { root.follow = true; lv.content-y = min(0px, lv.visible-height - lv.content-height); } }
+            if !root.follow && InstPage.log-count > 0: Btn { text: "Jump to end"; icon: "down"; clicked => { root.follow = true; root.to-end(); } }
             Btn { text: "Last log"; icon: "refresh"; busy: InstPage.log-loading; clicked => { InstPage.load-log(); } }
             Btn { text: "Copy"; icon: "copy"; enabled: InstPage.log-count > 0; clicked => { InstPage.copy-log(); } }
             Btn { text: "Clear"; icon: "x"; enabled: InstPage.log-count > 0; clicked => { InstPage.clear-log(); } }
@@ -580,13 +582,22 @@ component LogsTab inherits Rectangle {
                 x: 12px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
                 for line in InstPage.log: Rectangle {
                     height: 18px;
+                    // the wheel moves the list a moment later, so it's caught here
+                    TouchArea { scroll-event(e) => { if (e.delta-y > 0) { root.follow = false; } reject } }
                     Text {
                         x: 0; width: parent.width - 12px; horizontal-alignment: left;
                         text: line.text; font-family: "Cascadia Mono"; font-size: 12px; vertical-alignment: center; overflow: elide;
                         color: line.tone == 2 ? Theme.danger : line.tone == 1 ? #f5d28a : line.tone == 3 ? Theme.faint : Theme.dim;
                     }
                 }
-                changed content-y => { root.follow = self.content-y <= self.visible-height - self.content-height + 24px; }
+                // only a hand stops it: the list also shifts by itself when old lines drop out
+                scrolled => { if (self.content-y > self.visible-height - self.content-height + 24px) { root.follow = false; } }
+                changed content-y => {
+                    if (self.content-y < root.last-y && self.content-y <= self.visible-height - self.content-height + 2px) { root.follow = true; }
+                    root.last-y = self.content-y;
+                    root.to-end();
+                }
+                changed content-height => { root.to-end(); }
             }
             if InstPage.log-count == 0: EmptyState {
                 width: 100%; height: 100%; icon: "terminal"; loading: InstPage.log-loading;
@@ -597,7 +608,7 @@ component LogsTab inherits Rectangle {
     }
     // New lines keep the view at the end unless you scrolled up to read.
     property <int> count: InstPage.log-count;
-    changed count => { if (root.follow) { lv.content-y = min(0px, lv.visible-height - lv.content-height); } }
+    changed count => { root.to-end(); }
 }
 
 component SettingsTab inherits Rectangle {

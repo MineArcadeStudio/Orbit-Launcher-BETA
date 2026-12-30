@@ -110,6 +110,8 @@ pub struct AppState {
     pub sealed: crate::core::sealed::Sealed,
     /// Party Chat's voice link while in a call (see `core::party`).
     pub party_voice: crate::core::party::PartyVoice,
+    /// Minecraft servers running on this PC (see `core::hosting`).
+    pub hosting: crate::core::hosting::Hosting,
     /// Instance folders renamed at start-up, `(old id, new id)`, for the UI to carry its
     /// per-instance preferences over (taken once by `instance_take_renames`).
     pub renamed_folders: std::sync::Mutex<Vec<(String, String)>>,
@@ -153,6 +155,7 @@ impl AppState {
             presence,
             social: Default::default(),
             party_voice: Default::default(),
+            hosting: Default::default(),
             renamed_folders: std::sync::Mutex::new(renamed_folders),
         })
     }

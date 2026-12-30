@@ -4,6 +4,41 @@ What changed in each Orbit Launcher release. The release build copies the sectio
 version onto the GitHub release page (and the Discord announcement), so write it for players:
 what they will notice, then what was fixed. A release without a section here does not build.
 
+## v0.7.0-beta.4
+
+**Host a Minecraft server for your friends, right from the launcher.**
+
+- **Servers page.** Make a server in a minute: Vanilla, Paper, Fabric, or one from an instance you already have, with its
+  mods and settings. Orbit leaves out the mods that only work for players.
+- **It runs on your PC, and your address stays private.** Friends join through Orbit at yourname.servers.minearcade.org, so
+  they never see your IP address, and you don't have to open any ports.
+- **You choose who joins.** Only people you add get in. Take someone off the list and they're out.
+- **Friends without Orbit can join too.** Add them by their Minecraft name, or with Minecraft's own whitelist command, and
+  send them the address. They play with plain Minecraft and see a short message about Orbit every five hours. Nobody who
+  has Orbit gets it.
+- **Everything in one place.** Start, stop and restart it, read its console and type commands. Friends' servers show up on
+  the same page with a Join button.
+- **All its files, with a real editor.** Browse, add, rename and delete the server's files in the launcher. Click a config
+  to edit it in the editor from Visual Studio Code, with colors, search, undo and a warning when a JSON file has a mistake.
+  You don't need to have VS Code.
+- **Swap worlds with one press.** Store as many worlds as you like on one server: brand-new ones, copies of your own
+  singleplayer worlds, or a downloaded one from a zip or folder. Each keeps its own game mode, difficulty and other
+  settings, so the next one is ready to play. If the server is running, players are told and it restarts with the other
+  world.
+- **World backups.** Back up the world with one click, even while people play, and go back to any backup later. The world
+  you replace is backed up first.
+- **Game settings.** Message, difficulty, game mode, player limit, view distance and flying, without opening a file.
+- **Rounded window.** The launcher's window has rounded corners on Windows 11. Prefer square? Settings > General.
+- **Tidier Settings.** Everything is in three groups now: Orbit, Minecraft and You.
+- **Updates are back in Settings.** See which version of the launcher and Orbit Client you have, check for new ones, install
+  them, and read what's new in your version again. The beta tester switch is there too.
+- **News reads better.** Pick a post on the left and read all of it on the right. Show only the launcher's or Orbit
+  Client's. Posts on the Play page open right where you want them.
+- **Your multiplayer list no longer disappears.** Minecraft couldn't read the server list Orbit saved, showed it empty, and
+  wrote the empty one over it. New instances show their servers now.
+- **The What's new screen waits for you.** It no longer goes away when you press a random key.
+- **Back goes back to your instances** instead of the top of the Play page.
+
 ## v0.7.0-beta.3
 
 **Modpacks install their mods for you, and the launcher no longer crashes when you close it.**

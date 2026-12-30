@@ -145,7 +145,7 @@ fn duration_label(secs: u64) -> String {
     }
 }
 
-fn reveal(app: &Arc<App>, path: String) {
+pub fn reveal(app: &Arc<App>, path: String) {
     let app2 = app.clone();
     app.spawn(async move { system::system_reveal_with(&app2.state, path).await.map_err(ctx::err) }, |ui, r| {
         if let Err(e) = r {

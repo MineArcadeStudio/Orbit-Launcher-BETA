@@ -4,7 +4,8 @@ import { Theme, Icon, Glass, Button, IconButton, Spinner, Sheet, EmptyState, Scr
 import { Nav } from "shell.slint";
 
 export struct AccountRow { uuid: string, name: string, head: image, active: bool }
-export struct SectionItem { id: string, label: string, icon: string }
+// group: the heading above it, for the first one of a group
+export struct SectionItem { group: string, id: string, label: string }
 export struct JavaRow { major: int, version: string, path: string, vendor: string, chosen: bool }
 export struct PoolRow { label: string, title: string, detail: string }
 export struct PickItem { id: string, name: string, sub: string }
@@ -55,6 +56,9 @@ export global Prefs {
     // Appearance (Theme.reduce-motion / reduce-transparency are set through these)
     in-out property <bool> reduce-motion;
     in-out property <bool> reduce-transparency;
+    // The window's own corners; only a choice where the system can round them (corners-choice)
+    in-out property <bool> rounded: true;
+    in property <bool> corners-choice;
     // Which graphics the launcher draws with: only on PCs with both kinds (gpu-choice)
     in property <bool> gpu-choice;
     in property <string> gpu-integrated;

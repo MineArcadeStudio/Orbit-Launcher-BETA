@@ -3,11 +3,12 @@ import { Theme, World, Icon, Glass, Logo } from "theme.slint";
 import { Nav, Toasts, ToastItem, Progress, ToastStack, ProgressPill } from "shell.slint";
 import { LobbyPage, AdventPanel, AllWorldsSheet, Lobby, Inst, VerItem, Door } from "lobby.slint";
 import { FriendsSidebar, FriendsPage, SocialOverlays, Social, Friend } from "friends.slint";
-import { AccountCapsule, AccountOverlays, Accounts } from "account.slint";
+import { AccountCapsule, AccountOverlays, Accounts, Prefs } from "account.slint";
 import { SettingsPage } from "settings.slint";
 import { DiscoverPage } from "discover.slint";
 import { InstancePage } from "instance.slint";
-import { NewsPage, NewsOverlays } from "news.slint";
+import { ServersPage, HostingOverlays, Hosting, HostRow, FileRow, SavedWorld, ServerWorld } from "servers.slint";
+import { NewsPage, NewsOverlays, News, Onboarding } from "news.slint";
 import { CreateOverlays, Create } from "create.slint";
 import { MissingSheet, Missing } from "missing.slint";
 import { Intro, IntroScene } from "intro.slint";
@@ -21,6 +22,7 @@ export { ImportRow, LauncherCard } from "create.slint";
 export { Prefs, AccountRow, JavaRow, PoolRow, PickItem, FolderRow } from "account.slint";
 export { News, NewsEntry, NewsBlock, Onboarding } from "news.slint";
 export { WorldItem } from "lobby.slint";
+export { Hosting, HostRow, FileRow, SavedWorld, ServerWorld }
 export { Intro }
 export { Missing, MissingRow } from "missing.slint";
 export { WhatsNew, NoteRow }
@@ -35,6 +37,8 @@ export global Shell {
     // December: snowfall.
     in property <bool> festive: false;
     in property <int> news-unread;
+    // an update nobody has looked at yet
+    in property <bool> update-waiting;
     callback drag();
     callback minimize();
     callback maximize();
@@ -154,7 +158,7 @@ export component AppWindow inherits Window {
     background: #0d0f14;
     default-font-family: Theme.font;
 
-    init => { World.win-w = self.width; World.win-h = self.height; }
+    init => { World.win-w = self.width; World.win-h = self.height; Hosting.covered = root.covered; }
     changed width => { World.win-w = self.width; }
     changed height => { World.win-h = self.height; }
 
@@ -178,16 +182,18 @@ export component AppWindow inherits Window {
     property <bool> made-discover;
     property <bool> made-friends;
     property <bool> made-news;
+    property <bool> made-servers;
     property <bool> made-settings;
     property <int> making;
     Timer {
-        interval: 50ms; running: root.making < 5;
+        interval: 50ms; running: root.making < 6;
         triggered => {
             root.making += 1;
             if (root.making == 2) { root.made-settings = true; }
             if (root.making == 3) { root.made-friends = true; }
             if (root.making == 4) { root.made-discover = true; }
             if (root.making == 5) { root.made-news = true; }
+            if (root.making == 6) { root.made-servers = true; }
         }
     }
     // takes the keyboard from a text field on a page that's been left
@@ -197,6 +203,7 @@ export component AppWindow inherits Window {
         PageFrame { page: "play"; LobbyPage { side: root.friends-open ? root.side-w + 24px : 0px; pill: root.friends-open ? 0px : 56px; } }
         if Nav.page == "discover" || root.made-discover: PageFrame { page: "discover"; left => { nobody.focus(); }  DiscoverPage { } }
         if Nav.page == "friends" || root.made-friends: PageFrame { page: "friends"; left => { nobody.focus(); }  FriendsPage { } }
+        if Nav.page == "servers" || root.made-servers: PageFrame { page: "servers"; left => { nobody.focus(); }  ServersPage { } }
         if Nav.page == "news" || root.made-news: PageFrame { page: "news"; left => { nobody.focus(); }  NewsPage { } }
         if Nav.page == "settings" || root.made-settings: PageFrame { page: "settings"; left => { nobody.focus(); }  SettingsPage { } }
         if Nav.page == "instance": PageFrame { page: "instance"; InstancePage { } }
@@ -279,8 +286,8 @@ export component AppWindow inherits Window {
                 width: tabs.preferred-width;
                 // Which tab is lit (the instance page belongs to wherever it was opened from).
                 property <string> lit: Nav.page == "instance" ? Nav.back-page : Nav.page;
-                property <length> pill-x: lit == "discover" ? t2.x : lit == "friends" ? t3.x : lit == "news" ? t4.x : lit == "settings" ? t5.x : t1.x;
-                property <length> pill-w: lit == "discover" ? t2.width : lit == "friends" ? t3.width : lit == "news" ? t4.width : lit == "settings" ? t5.width : t1.width;
+                property <length> pill-x: lit == "discover" ? t2.x : lit == "friends" ? t3.x : lit == "servers" ? t6.x : lit == "news" ? t4.x : lit == "settings" ? t5.x : t1.x;
+                property <length> pill-w: lit == "discover" ? t2.width : lit == "friends" ? t3.width : lit == "servers" ? t6.width : lit == "news" ? t4.width : lit == "settings" ? t5.width : t1.width;
                 // The pill's two edges travel at different speeds, so it stretches toward where
                 // it's going and then catches up, like something with a bit of give.
                 property <length> lead: self.pill-x;
@@ -298,8 +305,9 @@ export component AppWindow inherits Window {
                     t1 := Tab { label: "Play"; icon: "game"; on: tabbar.lit == "play"; clicked => { Nav.show("play"); } }
                     t2 := Tab { label: "Discover"; icon: "compass"; on: tabbar.lit == "discover"; clicked => { Nav.show("discover"); } }
                     t3 := Tab { label: "Friends"; icon: "users"; on: tabbar.lit == "friends"; dot: Social.requests > 0; clicked => { Nav.show("friends"); } }
+                    t6 := Tab { label: "Servers"; icon: "server"; on: tabbar.lit == "servers"; clicked => { Nav.show("servers"); } }
                     t4 := Tab { label: "News"; icon: "news"; on: tabbar.lit == "news"; dot: Shell.news-unread > 0; clicked => { Nav.show("news"); } }
-                    t5 := Tab { label: "Settings"; icon: "settings"; on: tabbar.lit == "settings"; clicked => { Nav.show("settings"); } }
+                    t5 := Tab { label: "Settings"; icon: "settings"; on: tabbar.lit == "settings"; dot: Shell.update-waiting; clicked => { Nav.show("settings"); } }
                 }
             }
             if Lobby.advent-season: Rectangle { width: 1px; height: 18px; y: (parent.height - self.height) / 2; background: Theme.line; }
@@ -351,6 +359,7 @@ export component AppWindow inherits Window {
     SocialOverlays { }
     NewsOverlays { }
     AccountOverlays { }
+    HostingOverlays { }
     if WhatsNew.open: WhatsNewScreen {
         width: 100%; height: 100%;
         drag => { Shell.drag(); }
@@ -374,7 +383,16 @@ export component AppWindow inherits Window {
             pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { Shell.resize(z.d); } }
         }
     }
-    ToastStack { x: root.width - 364px; y: 90px; width: 340px; height: root.height - 114px; }
+    // The file editor is a web view, which always sits on top: it steps aside for anything that covers the page,
+    // and notifications gather at the top, above it.
+    property <bool> covered: Nav.page != "servers" || !Shell.ready || Intro.active || WhatsNew.open || Missing.open || Hosting.sheet != "" || Create.new-open || Create.import-open
+        || Social.sheet != "" || News.confirm-install || Onboarding.open || Prefs.picker-open || Prefs.gpu-ask-open || Accounts.menu-open || Accounts.signout-open || Accounts.signin-open
+        || Lobby.all-worlds-open || Lobby.advent-open;
+    changed covered => { Hosting.covered = root.covered; }
+    ToastStack {
+        x: root.width - 364px; y: 90px; width: 340px; height: root.height - 114px;
+        at-top: !root.covered && Hosting.tab == 2 && Hosting.open-name != "";
+    }
     property <float> splash-fade: Shell.ready ? 0 : 1;
     animate splash-fade { duration: 380ms; easing: ease-out; }
     if splash-fade > 0.01 && !Intro.active: Splash { opacity: root.splash-fade; }

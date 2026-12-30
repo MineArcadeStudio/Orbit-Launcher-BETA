@@ -358,9 +358,9 @@ struct WorldRow {
     icon: Option<image::RgbaImage>,
 }
 
-/// Every instance's worlds, most recently played first. Only reads each world's level.dat
-/// date and icon (not its size), so it stays quick with big worlds.
-async fn load_worlds(state: &orbit_launcher_lib::state::AppState) -> Vec<WorldRow> {
+/// Every instance's worlds and their folders, most recently played first. Only reads each world's
+/// level.dat date (not its size), so it stays quick with big worlds.
+async fn find_worlds(state: &orbit_launcher_lib::state::AppState) -> Vec<(WorldRow, std::path::PathBuf)> {
     let mut out: Vec<(WorldRow, std::path::PathBuf)> = Vec::new();
     for summary in inst::instance_list_with(state).await {
         let Ok(instance) = inst::instance_get_with(state, summary.id.clone()).await else { continue };
@@ -384,7 +384,18 @@ async fn load_worlds(state: &orbit_launcher_lib::state::AppState) -> Vec<WorldRo
     out.sort_by(|a, b| b.0.played.cmp(&a.0.played));
     // the row shows the newest 12; "View all" shows the rest
     out.truncate(300);
-    out.into_iter()
+    out
+}
+
+/// (world, instance, folder)
+pub async fn worlds_of_mine(state: &orbit_launcher_lib::state::AppState) -> Vec<(String, String, std::path::PathBuf)> {
+    find_worlds(state).await.into_iter().map(|(w, dir)| (w.name, w.inst_name, dir)).collect()
+}
+
+async fn load_worlds(state: &orbit_launcher_lib::state::AppState) -> Vec<WorldRow> {
+    find_worlds(state)
+        .await
+        .into_iter()
         .map(|(mut row, path)| {
             row.icon = image::open(path.join("icon.png")).ok().map(|i| i.to_rgba8());
             row

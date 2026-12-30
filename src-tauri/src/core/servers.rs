@@ -1,6 +1,6 @@
 //! The per-instance multiplayer server list, i.e. `servers.dat`.
 //!
-//! The file is a gzipped NBT compound holding a single `servers` list of
+//! The file is a plain (not compressed) NBT compound holding a single `servers` list of
 //! compounds, each with a name, an address and a couple of flags. Orbit Launcher models
 //! exactly the fields the game's own `ServerData` serialises, so a list written
 //! here is shaped the same as one the game wrote: anything else a third-party
@@ -11,13 +11,11 @@
 //! [`read`]/[`write`] (paths) so it can be exercised without touching a disk.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fastnbt::Value;
 use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
-use flate2::Compression;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{LauncherError, Result};
@@ -155,6 +153,25 @@ pub fn ensure_server(game_dir: &Path, name: &str, address: &str) -> Result<bool>
     Ok(true)
 }
 
+/// Orbit used to gzip this file, which the game can't read. Writes such a file again the way the game wants it, before
+/// the game replaces it with an empty list. Returns whether it did.
+pub fn repair(game_dir: &Path) -> Result<bool> {
+    let path = ServerList::path_in(game_dir);
+    let gzipped = std::fs::File::open(&path).is_ok_and(|mut f| {
+        let mut start = [0u8; 2];
+        f.read_exact(&mut start).is_ok() && start == [0x1f, 0x8b]
+    });
+    if !gzipped {
+        return Ok(false);
+    }
+    let Some(list) = read(&path)? else { return Ok(false) };
+    let encoded = encode(&list)?;
+    let tmp = path.with_extension("dat.tmp");
+    std::fs::write(&tmp, &encoded)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(true)
+}
+
 // ---------------------------------------------------------------------------
 // Format
 // ---------------------------------------------------------------------------
@@ -183,18 +200,14 @@ pub fn parse(bytes: &[u8]) -> Result<ServerList> {
     Ok(ServerList { servers })
 }
 
-/// Serialise a list into the gzipped NBT the game reads.
+/// Serialise a list into the plain NBT the game reads. Not gzipped, unlike most of the game's files: it can't read
+/// that here, shows an empty list and then saves it over the file.
 pub fn encode(list: &ServerList) -> Result<Vec<u8>> {
     let entries = list.servers.iter().map(entry_value).collect();
     let mut root = HashMap::new();
     root.insert("servers".to_string(), Value::List(entries));
 
-    let nbt = fastnbt::to_bytes(&Value::Compound(root))
-        .map_err(|error| LauncherError::msg(format!("Couldn't write the server list: {error}")))?;
-
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(&nbt)?;
-    Ok(encoder.finish()?)
+    fastnbt::to_bytes(&Value::Compound(root)).map_err(|error| LauncherError::msg(format!("Couldn't write the server list: {error}")))
 }
 
 /// Pull one entry out of its compound.
@@ -254,8 +267,8 @@ fn entry_value(entry: &ServerEntry) -> Value {
     Value::Compound(map)
 }
 
-/// Decode NBT, accepting both the gzipped form the game writes and the plain
-/// form some third-party editors leave behind.
+/// Decode NBT, accepting both the plain form the game writes and the gzipped
+/// form Orbit wrote before v0.7.0-beta.4.
 fn read_nbt(bytes: &[u8]) -> Result<Value> {
     let mut raw = Vec::new();
     // Read one byte past the cap so an oversized file is told apart from one
@@ -283,8 +296,11 @@ fn read_nbt(bytes: &[u8]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
 
-    /// Gzip an arbitrary NBT value, so fixtures never depend on `encode`.
+    /// Gzip an arbitrary NBT value, as Orbit once did.
     fn gzipped(root: Value) -> Vec<u8> {
         let nbt = fastnbt::to_bytes(&root).expect("nbt");
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -294,7 +310,7 @@ mod tests {
 
     /// A file shaped the way the game writes one.
     fn game_file(entries: Vec<Value>) -> Vec<u8> {
-        gzipped(compound(vec![("servers", Value::List(entries))]))
+        fastnbt::to_bytes(&compound(vec![("servers", Value::List(entries))])).expect("nbt")
     }
 
     fn compound(pairs: Vec<(&str, Value)>) -> Value {
@@ -329,13 +345,9 @@ mod tests {
         }
     }
 
-    /// Gunzip a file back into an NBT value, to assert on the wire format.
-    fn ungzip(bytes: &[u8]) -> Value {
-        let mut raw = Vec::new();
-        GzDecoder::new(bytes)
-            .read_to_end(&mut raw)
-            .expect("gunzip");
-        fastnbt::from_bytes(&raw).expect("nbt")
+    /// A file back into an NBT value, to assert on the wire format.
+    fn nbt(bytes: &[u8]) -> Value {
+        fastnbt::from_bytes(bytes).expect("nbt")
     }
 
     #[test]
@@ -389,7 +401,7 @@ mod tests {
         let list = parse(&bytes).expect("parse");
         assert_eq!(list.servers[0].accept_textures, None);
 
-        let Value::Compound(root) = ungzip(&encode(&list).expect("encode")) else {
+        let Value::Compound(root) = nbt(&encode(&list).expect("encode")) else {
             panic!("root must be a compound");
         };
         let Some(Value::List(entries)) = root.get("servers") else {
@@ -426,13 +438,10 @@ mod tests {
             servers: vec![entry("A", "a.example.com")],
         };
 
-        let mut raw = Vec::new();
-        GzDecoder::new(encode(&list).expect("encode").as_slice())
-            .read_to_end(&mut raw)
-            .expect("gunzip");
+        let raw = encode(&list).expect("encode");
 
         // TAG_Compound (0x0A) then a zero-length name, which is what the game
-        // writes and what NbtIo.readCompressed expects at the front of the file.
+        // writes and what NbtIo.read expects at the front of the file.
         assert_eq!(raw[0], 0x0A, "root tag must be a compound");
         assert_eq!(&raw[1..3], &[0x00, 0x00], "root name must be empty");
     }
@@ -449,7 +458,7 @@ mod tests {
             ],
         };
 
-        let Value::Compound(root) = ungzip(&encode(&list).expect("encode")) else {
+        let Value::Compound(root) = nbt(&encode(&list).expect("encode")) else {
             panic!("root must be a compound");
         };
         let Some(Value::List(entries)) = root.get("servers") else {
@@ -479,16 +488,29 @@ mod tests {
     }
 
     #[test]
-    fn reads_nbt_that_is_not_gzipped() {
-        // Some third-party editors leave the file uncompressed.
-        let nbt = fastnbt::to_bytes(&compound(vec![(
-            "servers",
-            Value::List(vec![vanilla_entry("Plain", "plain.example.com")]),
-        )]))
-        .expect("nbt");
+    fn a_gzipped_file_from_an_older_orbit_is_repaired() {
+        let dir = std::env::temp_dir().join(format!("orbit-launcher-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert!(!repair(&dir).expect("no file"));
 
-        let list = parse(&nbt).expect("parse");
-        assert_eq!(list.servers[0].address, "plain.example.com");
+        let path = ServerList::path_in(&dir);
+        let old = gzipped(compound(vec![(
+            "servers",
+            Value::List(vec![vanilla_entry("Old", "old.example.com")]),
+        )]));
+        std::fs::write(&path, old).expect("write");
+        assert!(repair(&dir).expect("repair"));
+        let bytes = std::fs::read(&path).expect("read");
+        assert_eq!(bytes[0], 0x0A, "plain NBT");
+        assert_eq!(parse(&bytes).expect("parse").servers[0].address, "old.example.com");
+        assert!(!repair(&dir).expect("once is enough"));
+
+        // not a server list at all: left alone
+        std::fs::write(&path, [0x1f, 0x8b, 1, 2, 3]).expect("write");
+        assert!(repair(&dir).is_err());
+        assert_eq!(std::fs::read(&path).expect("read"), [0x1f, 0x8b, 1, 2, 3]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // What every page shares: where you are, notifications, and the one progress line for downloads.
 import { Theme, Icon, Glass, Spinner, IconButton } from "theme.slint";
 
-// Pages: "play" (lobby, and your instances below it), "discover", "friends", "news", "settings",
+// Pages: "play" (lobby, and your instances below it), "discover", "friends", "servers", "news", "settings",
 // "instance" (one instance's page; Nav.instance-id says which).
 export global Nav {
     in-out property <string> page: "play";
@@ -13,7 +13,7 @@ export global Nav {
     // Which way the new page slides in: 1 from the right (a tab further along), -1 from the left.
     in-out property <int> dir: 1;
     function order(p: string) -> int {
-        return p == "play" ? 0 : p == "discover" ? 1 : p == "friends" ? 2 : p == "news" ? 3 : p == "settings" ? 4 : 5;
+        return p == "play" ? 0 : p == "discover" ? 1 : p == "friends" ? 2 : p == "servers" ? 3 : p == "news" ? 4 : p == "settings" ? 5 : 6;
     }
     // Go to a page and tell Rust (which loads what the page needs).
     public function show(page: string) {
@@ -46,7 +46,8 @@ export global Progress {
 }
 
 export component ToastStack inherits VerticalLayout {
-    alignment: end;
+    in property <bool> at-top;
+    alignment: root.at-top ? start : end;
     spacing: 10px;
     for t in Toasts.items: Glass {
         width: 340px;

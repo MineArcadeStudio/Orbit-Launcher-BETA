@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use slint::{Global, ModelRc, VecModel};
+use slint::{ComponentHandle, Global, ModelRc, VecModel};
 
 use super::updates::current_version;
 use crate::ctx::App;
@@ -107,29 +107,37 @@ pub fn then(ui: &AppWindow, f: impl FnOnce(&AppWindow) + 'static) {
 /// `new_player`: gets the setup, so this version's news isn't news.
 pub fn init(app: &Arc<App>, ui: &AppWindow, new_player: bool) {
     let version = current_version();
-    if super::prefs(app).get("whats-new").and_then(|v| v.as_str()) == Some(version.as_str()) {
-        return;
-    }
     let rows = notes(&version);
-    if new_player || rows.is_empty() {
-        return seen(app);
-    }
-    WAITING.with(|w| *w.borrow_mut() = Some(Vec::new()));
+    let none = rows.is_empty();
     let g = WhatsNew::get(ui);
     let (name, edition) = names(&version);
     g.set_has_art(name == "v0.7.0");
     g.set_version(name.into());
     g.set_edition(edition.into());
     g.set_rows(ModelRc::new(VecModel::from(rows)));
-    let app = app.clone();
+    let weak = ui.as_weak();
+    g.on_show(move || {
+        if let Some(ui) = weak.upgrade() {
+            WhatsNew::get(&ui).set_open(true);
+        }
+    });
+    let app2 = app.clone();
     g.on_done(move || {
-        seen(&app);
+        let app = &app2;
+        seen(app);
         let Some(ui) = app.weak.upgrade() else { return };
         WhatsNew::get(&ui).set_open(false);
         for f in WAITING.with(|w| w.borrow_mut().take()).unwrap_or_default() {
             f(&ui);
         }
     });
+    if super::prefs(app).get("whats-new").and_then(|v| v.as_str()) == Some(version.as_str()) {
+        return;
+    }
+    if new_player || none {
+        return seen(app);
+    }
+    WAITING.with(|w| *w.borrow_mut() = Some(Vec::new()));
     crate::intro::then(ui, |ui| {
         log::info!("what's new: showing");
         WhatsNew::get(ui).set_open(true);

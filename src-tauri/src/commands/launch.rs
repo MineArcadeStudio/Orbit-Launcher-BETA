@@ -71,6 +71,13 @@ pub async fn launch_with(
             Err(error) => log::warn!("settings sync: couldn't write {id}'s options.txt: {error}"),
         }
     }
+    if !state.is_running(&id).await {
+        match crate::core::servers::repair(&crate::core::instance::game_dir(&state.paths, &instance)) {
+            Ok(true) => log::info!("instance {id}: its server list is readable for the game again"),
+            Ok(false) => {}
+            Err(error) => log::warn!("instance {id}: couldn't repair its server list: {error}"),
+        }
+    }
     if let Some(quick_play) = quick_play {
         instance.settings.quick_play = quick_play;
     }

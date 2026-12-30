@@ -869,6 +869,11 @@ pub(crate) async fn install_cf_pack_with(
 /// instances without such a pack. Returns the instance as it is afterwards; what only CurseForge's website
 /// hands out is in its `missing_files`.
 pub async fn fetch_left_out_with(host: &Host, state: &AppState, id: &str) -> Result<Instance> {
+    fetch_left_out(state, id, state.sink(host)).await
+}
+
+/// [`fetch_left_out_with`], reporting to `sink`.
+pub async fn fetch_left_out(state: &AppState, id: &str, sink: crate::core::download::ProgressSink) -> Result<Instance> {
     let instance = state.instances.read().await.get(id)?.clone();
     if instance.left_out_fetched {
         return Ok(instance);
@@ -880,7 +885,7 @@ pub async fn fetch_left_out_with(host: &Host, state: &AppState, id: &str) -> Res
     }
     log::info!("{id}: fetching {} files its pack left out", files.len());
     let concurrency = state.settings.read().await.concurrent_downloads;
-    let done = cfpack::fetch_files(&state.http, &state.modrinth_base().await, &files, &dir, concurrency, state.sink(host)).await?;
+    let done = cfpack::fetch_files(&state.http, &state.modrinth_base().await, &files, &dir, concurrency, sink).await?;
     log::info!("{id}: got {}, {} left to get by hand", done.records.len(), done.missing.len());
 
     let mut store = state.instances.write().await;

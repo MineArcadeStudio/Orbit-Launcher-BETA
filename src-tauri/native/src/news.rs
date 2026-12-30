@@ -1,17 +1,17 @@
 //! News: Orbit's announcements and release notes (the public GitHub releases the web launcher reads),
-//! the launcher's own updates, Orbit Client updates and first-run onboarding.
+//! the updates Settings shows (`updates`) and first-run onboarding.
 //! What's been seen, the cached feed and the onboarding flag live in `<data>/native-news.json`.
 
 mod feed;
 pub mod onboarding;
-mod updates;
+pub mod updates;
 pub mod whats_new;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::{ComponentHandle, Global, Model, ModelRc, StyledText, VecModel};
+use slint::{ComponentHandle, Global, ModelRc, SharedString, StyledText, VecModel};
 
 use crate::ctx::{self, App};
 use crate::{AppWindow, News, NewsBlock, NewsEntry, Shell};
@@ -27,8 +27,8 @@ thread_local! {
     static LOADING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What counted as seen when the page was last opened (the "New" marks stay for that visit).
     static SEEN_BEFORE: RefCell<Option<chrono::DateTime<chrono::Utc>>> = const { RefCell::new(None) };
-    /// Updates count towards the dot until News is opened.
-    static UPDATES_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The link of the post that's open.
+    static OPEN: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 // ---------- native-news.json ----------
@@ -63,7 +63,7 @@ fn seen(app: &App) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|d| d.with_timezone(&chrono::Utc))
 }
 
-// ---------- the cards ----------
+// ---------- the posts ----------
 
 fn styled(text: &str) -> StyledText {
     StyledText::from_markdown(text).unwrap_or_else(|_| StyledText::from_plain_text(&feed::plain(text)))
@@ -75,14 +75,6 @@ fn date_label(e: &Entry) -> String {
 
 fn card(e: &Entry, new: bool) -> NewsEntry {
     let blocks = feed::blocks(&e.body);
-    let to_model = |list: &[feed::Block]| {
-        ModelRc::new(VecModel::from(
-            list.iter()
-                .map(|(kind, text)| NewsBlock { kind: (*kind).into(), text: text.as_str().into(), styled: if *kind == "text" { styled(text) } else { StyledText::default() } })
-                .collect::<Vec<_>>(),
-        ))
-    };
-    let n = feed::preview_len(&blocks);
     let summary: String = blocks.iter().find(|(kind, _)| *kind == "text").map(|(_, t)| feed::plain(t)).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
     let summary: String = if summary.chars().count() > 180 { summary.chars().take(180).collect::<String>() + "…" } else { summary };
     NewsEntry {
@@ -90,29 +82,68 @@ fn card(e: &Entry, new: bool) -> NewsEntry {
         date: date_label(e).into(),
         kind: e.kind.as_str().into(),
         url: e.url.as_str().into(),
-        preview: to_model(&blocks[..n]),
-        blocks: to_model(&blocks),
-        long: n < blocks.len(),
-        expanded: false,
         summary: summary.into(),
         new,
     }
 }
 
 /// Show `entries`, marking those newer than `seen` as new.
-fn show(entries: Vec<Entry>, seen: Option<chrono::DateTime<chrono::Utc>>) {
+fn show(ui: &AppWindow, entries: Vec<Entry>, seen: Option<chrono::DateTime<chrono::Utc>>) {
     let cards: Vec<NewsEntry> = entries.iter().map(|e| card(e, seen.is_some_and(|s| e.time().is_some_and(|t| t > s)))).collect();
     MODEL.with(|m| m.set_vec(cards));
+    let kinds = ["All"].into_iter().chain(feed::KINDS.into_iter().filter(|k| entries.iter().any(|e| e.kind == *k)));
+    let news = News::get(ui);
+    news.set_kinds(ModelRc::new(VecModel::from(kinds.map(SharedString::from).collect::<Vec<_>>())));
     ENTRIES.with(|en| *en.borrow_mut() = entries);
+    pick_kind(ui, 0);
 }
 
-/// The News tab's dot: posts newer than what was seen, and updates not looked at yet.
+/// The list shows one kind of posts, or all. The open one stays open if it's among them.
+fn pick_kind(ui: &AppWindow, kind: i32) {
+    let news = News::get(ui);
+    news.set_kind(kind);
+    let wanted = slint::Model::row_data(&news.get_kinds(), kind.max(0) as usize).filter(|_| kind > 0);
+    let list: Vec<NewsEntry> = MODEL.with(|m| slint::Model::iter(m.as_ref()).filter(|e| wanted.as_ref().is_none_or(|w| e.kind == *w)).collect());
+    let open = OPEN.with(|o| o.borrow().clone());
+    let first = if list.iter().any(|e| e.url == open) { open } else { list.first().map(|e| e.url.to_string()).unwrap_or_default() };
+    news.set_shown(ModelRc::new(VecModel::from(list)));
+    read(ui, &first);
+}
+
+/// A list is one block with a line per item: here each gets its own, "li". Numbered ones stay together.
+fn items((kind, text): feed::Block) -> Vec<feed::Block> {
+    if kind != "text" || !text.lines().all(|l| l.starts_with("- ")) {
+        return vec![(kind, text)];
+    }
+    text.lines().map(|l| ("li", l[2..].to_string())).collect()
+}
+
+fn read(ui: &AppWindow, url: &str) {
+    let news = News::get(ui);
+    let Some(entry) = MODEL.with(|m| slint::Model::iter(m.as_ref()).find(|e| e.url == url)) else { return };
+    let Some(body) = ENTRIES.with(|en| en.borrow().iter().find(|e| e.url == url).map(|e| e.body.clone())) else { return };
+    let same = news.get_open_url_now() == url && news.get_open() == entry;
+    OPEN.with(|o| *o.borrow_mut() = url.to_string());
+    if same {
+        return;
+    }
+    let blocks: Vec<NewsBlock> = feed::blocks(&body)
+        .into_iter()
+        .flat_map(items)
+        .map(|(kind, text)| NewsBlock { kind: kind.into(), styled: if kind == "text" || kind == "li" { styled(&text) } else { StyledText::default() }, text: text.into() })
+        .collect();
+    news.set_open(entry);
+    news.set_open_url_now(url.into());
+    news.set_open_blocks(ModelRc::new(VecModel::from(blocks)));
+    news.set_flip(!news.get_flip());
+}
+
+/// The News tab's dot: posts newer than what was seen.
 pub(crate) fn refresh_dot(ui: &AppWindow) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else { return };
     let seen = seen(&app);
     let unseen = ENTRIES.with(|en| en.borrow().iter().filter(|e| e.time().is_some_and(|t| seen.is_none_or(|s| t > s))).count()) as i32;
-    let updates = if UPDATES_SEEN.with(|u| u.get()) { 0 } else { updates::pending() };
-    Shell::get(ui).set_news_unread(if crate::Nav::get(ui).get_page() == "news" { 0 } else { unseen + updates });
+    Shell::get(ui).set_news_unread(if crate::Nav::get(ui).get_page() == "news" { 0 } else { unseen });
 }
 
 thread_local! {
@@ -149,7 +180,7 @@ fn load(app: &Arc<App>, force: bool) {
                 let seen_for_marks = if on_page { SEEN_BEFORE.with(|s| *s.borrow()) } else { seen(&app3) };
                 let changed = ENTRIES.with(|en| *en.borrow() != entries);
                 if changed {
-                    show(entries, seen_for_marks);
+                    show(ui, entries, seen_for_marks);
                 }
                 if on_page {
                     mark_seen(&app3);
@@ -197,7 +228,7 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         let fetched = cache.get("fetched_at").and_then(|f| f.as_i64()).unwrap_or(0);
         if fetched <= chrono::Utc::now().timestamp() {
             FETCHED_AT.with(|f| f.set(fetched));
-            show(feed::validate(entries), seen(app));
+            show(ui, feed::validate(entries), seen(app));
             news.set_state("ready".into());
         }
     }
@@ -207,14 +238,20 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
         let app = app.clone();
         news.on_refresh(move || load(&app, true));
     }
-    news.on_toggle(|i| {
-        MODEL.with(|m| {
-            if let Some(mut row) = m.row_data(i as usize) {
-                row.expanded = !row.expanded;
-                m.set_row_data(i as usize, row);
+    {
+        let weak = ui.as_weak();
+        news.on_pick_kind(move |i| {
+            if let Some(ui) = weak.upgrade() {
+                pick_kind(&ui, i);
             }
         });
-    });
+        let weak = ui.as_weak();
+        news.on_read(move |url| {
+            if let Some(ui) = weak.upgrade() {
+                read(&ui, &url);
+            }
+        });
+    }
     {
         let weak = ui.as_weak();
         news.on_open_url(move |url| {
@@ -235,13 +272,11 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
             }
             let before = seen(&app);
             SEEN_BEFORE.with(|s| *s.borrow_mut() = before);
-            UPDATES_SEEN.with(|u| u.set(true));
             let entries = ENTRIES.with(|en| en.borrow().clone());
-            show(entries, before);
+            show(ui, entries, before);
             mark_seen(&app);
             Shell::get(ui).set_news_unread(0);
             load(&app, false);
-            updates::check_launcher(&app, false);
         });
     }
 
@@ -253,10 +288,4 @@ pub fn init(app: &Arc<App>, ui: &AppWindow) {
 
     updates::init(app, ui);
     onboarding::init(app, ui);
-}
-
-/// A new update was found: it shows on the dot until News is opened again.
-pub(crate) fn new_update(ui: &AppWindow) {
-    UPDATES_SEEN.with(|u| u.set(false));
-    refresh_dot(ui);
 }

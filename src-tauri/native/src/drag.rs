@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, PostMessageW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, WM_LBUTTONUP, WM_NCLBUTTONDOWN,
 };
 
-fn handle(window: &slint::Window) -> Option<HWND> {
+pub(crate) fn handle(window: &slint::Window) -> Option<HWND> {
     window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),

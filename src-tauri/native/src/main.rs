@@ -1,14 +1,20 @@
 //! Orbit Launcher's native front end (Slint), driven by the same Rust backend as the Tauri app.
-//! No web view. Each area lives in its own module and wires its own globals in `init`:
+//! No web view, except the file editor while a file is open (editor.rs). Each area lives in its own module and wires its own globals in `init`:
 //! lobby (Play page), friends, account, settings, discover, instance_page, create, news.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod corners;
 mod create;
 mod ctx;
 mod discover;
 #[cfg(windows)]
 mod drag;
+#[cfg(any(windows, target_os = "macos"))]
+mod editor;
+#[cfg(not(any(windows, target_os = "macos")))]
+#[path = "editor_none.rs"]
+mod editor;
 mod friends;
 mod gpu;
 mod instance_page;
@@ -18,6 +24,8 @@ mod lobby;
 mod missing;
 mod news;
 mod pictures;
+mod server_files;
+mod servers;
 mod settings;
 mod wardrobe;
 
@@ -189,6 +197,8 @@ fn main() {
     lobby::init(&app, &ui);
     account::init(&app, &ui);
     friends::init(&app, &ui);
+    server_files::init(&app, &ui);
+    servers::init(&app, &ui);
     settings::init(&app, &ui);
     intro::init(&ui);
     discover::init(&app, &ui);
@@ -446,9 +456,22 @@ fn main() {
         });
         std::mem::forget(timer);
     }
-    shell.on_close_window(|| {
-        let _ = slint::quit_event_loop();
-    });
+    {
+        let weak = weak.clone();
+        shell.on_close_window(move || {
+            if weak.upgrade().is_none_or(|ui| servers::may_close(&ui)) {
+                let _ = slint::quit_event_loop();
+            }
+        });
+    }
+    // Alt+F4, and Close in the taskbar
+    {
+        let weak = weak.clone();
+        ui.window().on_close_requested(move || match weak.upgrade() {
+            Some(ui) if !servers::may_close(&ui) => slint::CloseRequestResponse::KeepWindowShown,
+            _ => slint::CloseRequestResponse::HideWindow,
+        });
+    }
 
     // Ready: the splash fades once the first frame of the lobby is there.
     let weak2 = weak.clone();

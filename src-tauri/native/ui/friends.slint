@@ -162,7 +162,7 @@ export component FriendsSidebar inherits Glass {
 
 // ---------------------------------------------------------------- the Friends page
 
-component Head inherits Rectangle {
+export component Head inherits Rectangle {
     in property <image> source;
     in property <length> size: 32px;
     in property <bool> dot;
@@ -188,7 +188,7 @@ component Badge inherits Rectangle {
     bt := Text { text: root.count > 99 ? "99+" : root.count; color: Theme.ink; font-size: 10.5px; font-weight: 750; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
 }
 
-component Section inherits HorizontalLayout {
+export component Section inherits HorizontalLayout {
     in property <string> title;
     in property <string> trail;
     padding-left: 8px; padding-right: 4px; padding-top: 12px; height: 40px; spacing: 6px;
@@ -198,7 +198,7 @@ component Section inherits HorizontalLayout {
 }
 
 // A small capsule button for rows (Accept, Unblock, Cancel).
-component Pill inherits Rectangle {
+export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
     callback clicked;
@@ -211,7 +211,7 @@ component Pill inherits Rectangle {
     pa := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
-component Row inherits Rectangle {
+export component Row inherits Rectangle {
     in property <bool> selected;
     in property <bool> clickable: true;
     callback clicked;
@@ -581,7 +581,7 @@ export component FriendsPage inherits Rectangle {
 
 // ---------------------------------------------------------------- sheets and calls, above every page
 
-component PickRow inherits Rectangle {
+export component PickRow inherits Rectangle {
     in property <Person> p;
     in property <string> trail;
     callback clicked;

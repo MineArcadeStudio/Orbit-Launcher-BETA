@@ -301,7 +301,7 @@ pub fn remove(instance_dir: &Path, file: &str) -> Result<()> {
 ///
 /// The name is used exactly as given: the game allows leading and trailing
 /// spaces in a world folder, and trimming would point at a different folder.
-fn checked_name(name: &str) -> Result<&str> {
+pub(crate) fn checked_name(name: &str) -> Result<&str> {
     let rejected = name.trim().is_empty()
         || name == "."
         || name == ".."
@@ -321,7 +321,7 @@ fn checked_name(name: &str) -> Result<&str> {
 /// the stamp is found from the right: it is the last pair of dash-separated
 /// segments shaped like `YYYYMMDD` and `HHMMSS`. Anything trailing it is a
 /// collision counter that `unique_path` added.
-fn world_of(file_name: &str) -> String {
+pub(crate) fn world_of(file_name: &str) -> String {
     let stem = strip_zip(file_name).unwrap_or(file_name);
     let parts: Vec<&str> = stem.split('-').collect();
 
@@ -345,7 +345,7 @@ fn is_stamp(date: &str, time: &str) -> bool {
 
 /// `<world>-<stamp>.zip`, with a counter appended if two backups of the same
 /// world land in the same second.
-fn unique_path(dir: &Path, world: &str) -> PathBuf {
+pub(crate) fn unique_path(dir: &Path, world: &str) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let mut candidate = dir.join(format!("{world}-{stamp}.zip"));
     let mut counter = 2;
@@ -365,13 +365,13 @@ fn strip_zip(name: &str) -> Option<&str> {
     extension.eq_ignore_ascii_case(".zip").then_some(stem)
 }
 
-fn has_zip_extension(path: &Path) -> bool {
+pub(crate) fn has_zip_extension(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
 }
 
 /// Bytes on disk under `path`, following the same walk a backup takes.
-fn directory_size(path: &Path) -> u64 {
+pub(crate) fn directory_size(path: &Path) -> u64 {
     walkdir::WalkDir::new(path)
         .into_iter()
         .filter_map(|entry| entry.ok())
@@ -396,13 +396,18 @@ fn newest_file(path: &Path) -> Option<String> {
 }
 
 /// A file's modification time as RFC 3339.
-fn modified(path: &Path) -> Option<String> {
+pub(crate) fn modified(path: &Path) -> Option<String> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339())
 }
 
 /// Write every file under `source` into a deflated zip at `target`.
 fn zip_directory(source: &Path, target: &Path) -> Result<()> {
+    zip_folders(&[(source.to_path_buf(), String::new())], target)
+}
+
+/// Write several folders into one deflated zip, each under its prefix ("world/"; empty for the top).
+pub(crate) fn zip_folders(folders: &[(PathBuf, String)], target: &Path) -> Result<()> {
     let file = std::fs::File::create(target).map_err(|error| {
         LauncherError::msg(format!(
             "Couldn't create the backup file '{}': {error}",
@@ -410,6 +415,14 @@ fn zip_directory(source: &Path, target: &Path) -> Result<()> {
         ))
     })?;
     let mut writer = zip::ZipWriter::new(file);
+    for (source, prefix) in folders {
+        add_folder(&mut writer, source, prefix)?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+fn add_folder(writer: &mut zip::ZipWriter<std::fs::File>, source: &Path, prefix: &str) -> Result<()> {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
@@ -426,7 +439,7 @@ fn zip_directory(source: &Path, target: &Path) -> Result<()> {
         }
 
         // Zip entries are always forward-slashed, whatever the platform uses.
-        let name = relative
+        let name = prefix.to_string() + &relative
             .components()
             .map(|part| part.as_os_str().to_string_lossy().to_string())
             .collect::<Vec<_>>()
@@ -442,14 +455,17 @@ fn zip_directory(source: &Path, target: &Path) -> Result<()> {
             continue;
         }
 
+        // Held by whatever runs the world, which makes a new one each time.
+        if entry.file_name() == "session.lock" {
+            continue;
+        }
+
         writer.start_file(name.as_str(), options)?;
         let mut source_file = std::fs::File::open(path).map_err(|error| {
             LauncherError::msg(format!("Couldn't read '{}': {error}", path.display()))
         })?;
-        std::io::copy(&mut source_file, &mut writer)?;
+        std::io::copy(&mut source_file, writer)?;
     }
-
-    writer.finish()?;
     Ok(())
 }
 
@@ -457,7 +473,7 @@ fn zip_directory(source: &Path, target: &Path) -> Result<()> {
 ///
 /// Every entry is checked with [`zip::read::ZipFile::enclosed_name`], so a zip
 /// that tries to escape its folder is skipped rather than obeyed.
-fn extract(source: &Path, target: &Path) -> Result<()> {
+pub(crate) fn extract(source: &Path, target: &Path) -> Result<()> {
     let file = std::fs::File::open(source).map_err(|error| {
         LauncherError::msg(format!("Couldn't open the backup: {error}"))
     })?;
