@@ -598,14 +598,34 @@ fn add_files(app: &Arc<App>, ui: &AppWindow) {
                 InstPage::get(ui).set_importing(false);
                 let Some((picked, r)) = r else { return };
                 match r {
-                    Ok(0) => {
-                        ctx::toast(ui, "info", "Nothing was added", "Those files are already here, or aren't .jar or .zip files.");
-                    }
-                    Ok(n) => {
-                        let skipped = picked.saturating_sub(n);
-                        let body = if skipped > 0 { format!("{} skipped: already here or not a .jar or .zip.", plural(skipped, "file", "files")) } else { String::new() };
-                        ctx::toast(ui, "success", &format!("Added {}", plural(n, "file", "files")), &body);
-                        lobby::refresh();
+                    Ok(done) => {
+                        let n = done.added.len();
+                        let mut body = Vec::new();
+                        // "2 mods, 1 shader": where they went
+                        let counts = [("mods", "mod", "mods"), ("resourcepacks", "resource pack", "resource packs"), ("shaderpacks", "shader", "shaders"), ("datapacks", "data pack", "data packs")]
+                            .iter()
+                            .map(|(folder, one, many)| (done.added.iter().filter(|f| f == folder).count(), one, many))
+                            .filter(|(n, ..)| *n > 0)
+                            .map(|(n, one, many)| plural(n, one, many))
+                            .collect::<Vec<_>>();
+                        if n > 0 {
+                            body.push(format!("{}.", counts.join(", ")));
+                        }
+                        match done.unclear.as_slice() {
+                            [] => {}
+                            [one] => body.push(format!("{one} isn't a mod or a pack Orbit knows. If it is one, open its tab here and add it there.")),
+                            more => body.push(format!("{} files aren't mods or packs Orbit knows. If they are, open their tab here and add them there.", more.len())),
+                        }
+                        let skipped = picked.saturating_sub(n + done.unclear.len());
+                        if skipped > 0 {
+                            body.push(format!("{} skipped: already here or not a .jar or .zip.", plural(skipped, "file", "files")));
+                        }
+                        if n > 0 {
+                            ctx::toast(ui, "success", &format!("Added {}", plural(n, "file", "files")), &body.join(" "));
+                            lobby::refresh();
+                        } else {
+                            ctx::toast(ui, "info", "Nothing was added", &body.join(" "));
+                        }
                     }
                     Err(e) => {
                         ctx::toast(ui, "error", "Couldn't add those files", &e);

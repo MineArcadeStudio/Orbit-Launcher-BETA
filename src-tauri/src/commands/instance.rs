@@ -1,6 +1,6 @@
 //! Instance lifecycle + content (mods / packs) management commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -710,24 +710,30 @@ pub async fn instance_import_files(
     paths: Vec<String>,
     folder: Option<String>,
 ) -> Result<usize> {
-    instance_import_files_with(&state, id, paths, folder).await
+    Ok(instance_import_files_with(&state, id, paths, folder).await?.added.len())
 }
 
-/// [`instance_import_files`] without Tauri. Returns how many files were copied in.
-pub async fn instance_import_files_with(state: &AppState, id: String, paths: Vec<String>, folder: Option<String>) -> Result<usize> {
+/// What became of the files someone picked.
+#[derive(Debug, Default)]
+pub struct Imported {
+    /// The folder each copied file went to.
+    pub added: Vec<String>,
+    /// Names of files that are neither a mod nor a pack, as far as we can tell.
+    pub unclear: Vec<String>,
+}
+
+/// [`instance_import_files`] without Tauri. Without a `folder`, each file goes where it belongs.
+pub async fn instance_import_files_with(state: &AppState, id: String, paths: Vec<String>, folder: Option<String>) -> Result<Imported> {
     let instance = state.instances.read().await.get(&id)?.clone();
-    let folder = folder.unwrap_or_else(|| "mods".into());
-    if !matches!(folder.as_str(), "mods" | "resourcepacks" | "shaderpacks" | "datapacks") {
+    if folder.as_deref().is_some_and(|f| !matches!(f, "mods" | "resourcepacks" | "shaderpacks" | "datapacks")) {
         return Err(LauncherError::msg("Unsupported content folder."));
     }
     let game_root = game_dir(&state.paths, &instance);
-    let dest_dir = game_root.join(folder);
-    std::fs::create_dir_all(&dest_dir)?;
-    if !canonical_path_is_within(&game_root, &dest_dir) {
-        return Err(LauncherError::msg("The content folder resolves outside this instance."));
-    }
+    import_files(&game_root, paths, folder.as_deref())
+}
 
-    let mut copied = 0;
+fn import_files(game_root: &Path, paths: Vec<String>, folder: Option<&str>) -> Result<Imported> {
+    let mut done = Imported::default();
     for path in paths {
         let source = PathBuf::from(&path);
         if !source.is_file() {
@@ -744,14 +750,23 @@ pub async fn instance_import_files_with(state: &AppState, id: String, paths: Vec
         {
             continue;
         }
+        let Some(folder) = folder.or_else(|| crate::core::content_kind::folder_for(&source)) else {
+            done.unclear.push(name);
+            continue;
+        };
+        let dest_dir = game_root.join(folder);
+        std::fs::create_dir_all(&dest_dir)?;
+        if !canonical_path_is_within(game_root, &dest_dir) {
+            return Err(LauncherError::msg("The content folder resolves outside this instance."));
+        }
         let dest = dest_dir.join(&name);
         if dest.exists() {
             continue;
         }
         std::fs::copy(&source, dest)?;
-        copied += 1;
+        done.added.push(folder.to_string());
     }
-    Ok(copied)
+    Ok(done)
 }
 
 /// The directories the UI may reveal in the OS file manager.
@@ -971,6 +986,44 @@ mod tests {
         // Only one `.disabled` comes off, exactly as toggling adds one.
         assert_eq!(content_base_name("a.jar.disabled.disabled"), None);
         assert_eq!(content_base_name("notes.txt"), None);
+    }
+
+    #[test]
+    fn picked_files_are_sorted_unless_a_folder_is_chosen() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("orbit-launcher-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (from, game) = (dir.join("from"), dir.join("game"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let file = |name: &str, inside: &str| {
+            let path = from.join(name);
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file(inside, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"x").unwrap();
+            zip.finish().unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let all = vec![
+            file("mod.jar", "fabric.mod.json"),
+            file("pack.zip", "assets/minecraft/a.png"),
+            file("shader.zip", "shaders/final.fsh"),
+            file("odd.zip", "readme.txt"),
+        ];
+        let done = import_files(&game, all.clone(), None).unwrap();
+        assert_eq!(done.added, ["mods", "resourcepacks", "shaderpacks"]);
+        assert_eq!(done.unclear, ["odd.zip"]);
+        for there in ["mods/mod.jar", "resourcepacks/pack.zip", "shaderpacks/shader.zip"] {
+            assert!(game.join(there).is_file(), "{there}");
+        }
+        assert!(!game.join("mods/pack.zip").exists());
+        // A second time nothing is copied over what's there.
+        assert!(import_files(&game, all.clone(), None).unwrap().added.is_empty());
+        // On one kind's own tab, that folder is what the player chose.
+        let done = import_files(&game, vec![all[3].clone()], Some("datapacks")).unwrap();
+        assert_eq!(done.added, ["datapacks"]);
+        assert!(game.join("datapacks/odd.zip").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

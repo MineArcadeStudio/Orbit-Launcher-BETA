@@ -20,6 +20,7 @@ pub mod backups;
 pub mod borderless;
 pub mod cfpack;
 pub mod config;
+pub mod content_kind;
 pub mod discord;
 pub mod download;
 pub mod gpu;

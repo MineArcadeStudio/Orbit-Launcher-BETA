@@ -1,6 +1,6 @@
 [package]
 name = "orbit-native"
-version = "0.7.0-beta.4"
+version = "0.7.0-beta.5"
 description = "Orbit Launcher's native (Slint) front end"
 edition = "2021"
 license = "MIT"

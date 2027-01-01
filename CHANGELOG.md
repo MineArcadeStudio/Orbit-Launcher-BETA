@@ -4,6 +4,14 @@ What changed in each Orbit Launcher release. The release build copies the sectio
 version onto the GitHub release page (and the Discord announcement), so write it for players:
 what they will notice, then what was fixed. A release without a section here does not build.
 
+## v0.7.0-beta.5
+
+**Files you add to an instance now go to the right folder.**
+
+- **Add files puts everything where it belongs.** On an instance's All tab, resource packs, shaders and data packs no longer
+  end up in the mods folder. Orbit looks inside each file, sorts it, and tells you where it went. You can still open a tab,
+  like Shaders, to add files straight to that folder.
+
 ## v0.7.0-beta.4
 
 **Host a Minecraft server for your friends, right from the launcher.**
