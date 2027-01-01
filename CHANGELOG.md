@@ -4,6 +4,14 @@ What changed in each Orbit Launcher release. The release build copies the sectio
 version onto the GitHub release page (and the Discord announcement), so write it for players:
 what they will notice, then what was fixed. A release without a section here does not build.
 
+## v0.7.0-beta.6
+
+**The background is easier on your eyes.**
+
+- **Evening meadow.** When the winter look ended on January 1st, the launcher went back to a very bright picture that made
+  white text hard to read. It's the same meadow, now at dusk. The snow comes back in December.
+- **Easier to read.** The glass panels, like your friends list, are darker behind their text, and small gray hints are brighter.
+
 ## v0.7.0-beta.5
 
 **Files you add to an instance now go to the right folder.**

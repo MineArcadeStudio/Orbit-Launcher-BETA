@@ -14,3 +14,4 @@ Build integration: scripts/gen-icons.mjs synchronized the transparent canonical 
 Landscape: src/assets/alpine-meadow.jpg is the existing previously supplied Minecraft alpine landscape. It remains unchanged, 1199 x 672 pixels and 258435 bytes. SHA256: b6f8b17e215a4330a79146f0571e7152c3377bc3b2479fab23a436e292829155. No independent external redistribution license is asserted.
 
 Typography: brand.json explicitly preserves device-local Segoe UI Variable, system-ui, sans-serif. No font files were supplied or acquired in this phase; no redistribution rights or custom loaded FontFace are claimed. Preserve the existing stack and verify platform availability during Build. A future bundled-font acquisition requires an authorized source and applicable license and is outside this logo-only revision.
+Evening landscape: src/assets/evening-meadow.jpg is the same alpine-meadow.jpg with its colors toned to dusk, for the native launcher.

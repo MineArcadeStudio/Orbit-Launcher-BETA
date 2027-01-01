@@ -202,7 +202,7 @@ component List inherits Glass {
             VerticalLayout {
                 alignment: start; spacing: 2px;
                 if !Hosting.loaded: HorizontalLayout { height: 60px; alignment: center; VerticalLayout { alignment: center; Spinner { } } }
-                if Hosting.loaded && Hosting.own.length == 0: HorizontalLayout { height: 44px; padding-left: 8px; Text { text: "None yet"; color: Theme.faint; font-size: 13px; vertical-alignment: center; } }
+                if Hosting.loaded && Hosting.own.length == 0: HorizontalLayout { height: 44px; padding-left: 8px; Text { text: "None yet"; color: Theme.dim; font-size: 13px; vertical-alignment: center; } }
                 for s in Hosting.own: ServerItem { s: s; selected: !Hosting.sel-joined && Hosting.sel == s.name; clicked => { Hosting.select(s.name, false); } }
                 if Hosting.joined.length > 0: Section { title: "Friends' servers"; }
                 for s in Hosting.joined: ServerItem { s: s; selected: Hosting.sel-joined && Hosting.sel == s.name; clicked => { Hosting.select(s.name, true); } }

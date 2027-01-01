@@ -37,18 +37,29 @@ use slint::{Global, ComponentHandle, Image};
 
 slint::include_modules!();
 
-static MEADOW: &[u8] = include_bytes!("../../../src/assets/alpine-meadow.jpg");
+/// The meadow of src/assets/alpine-meadow.jpg at dusk: in daylight it was too bright for white text.
+static MEADOW: &[u8] = include_bytes!("../../../src/assets/evening-meadow.jpg");
 static SNOW_DUSK: &[u8] = include_bytes!("../../../src/assets/festive/snow-dusk.jpg");
+
+const GLASS_KNEE: f32 = 74.0;
+
+fn luma(p: [u8; 4]) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
 
 /// The world and a softly blurred copy of it, which glass shows through.
 fn backgrounds(december: bool) -> (ctx::Pixels, ctx::Pixels) {
     let sharp = ctx::decode(if december { SNOW_DUSK } else { MEADOW });
     let small = image::imageops::resize(&sharp, 480, (480 * sharp.height() / sharp.width().max(1)).max(1), image::imageops::FilterType::Triangle);
     let mut blurred = image::imageops::fast_blur(&small, 7.0);
-    // Glass lifts what's behind it a little.
+    // Glass lifts what's behind it a little, but white and gray text sits on it: bright spots are held
+    // near GLASS_KNEE, keeping their color.
     for p in blurred.pixels_mut() {
+        let light = luma(p.0) * 1.06;
+        let held = if light > GLASS_KNEE { GLASS_KNEE + (light - GLASS_KNEE) * 0.12 } else { light };
+        let scale = 1.06 * held / light.max(1.0);
         for c in 0..3 {
-            p[c] = (p[c] as f32 * 1.06).min(255.0) as u8;
+            p[c] = (p[c] as f32 * scale).min(255.0) as u8;
         }
     }
     (ctx::pixels(&sharp), ctx::pixels(&blurred))
@@ -536,4 +547,17 @@ pub fn total_memory_mb() -> u64 {
         }
     }
     16384
+}
+
+#[cfg(test)]
+mod tests {
+    /// White and gray text has to stay readable on glass all year, whatever picture is behind it.
+    #[test]
+    fn glass_is_never_bright() {
+        for december in [false, true] {
+            let (_, blurred) = super::backgrounds(december);
+            let brightest = blurred.as_slice().iter().map(|p| super::luma([p.r, p.g, p.b, p.a])).fold(0.0, f32::max);
+            assert!(brightest > 40.0 && brightest < 90.0, "december {december}: {brightest}");
+        }
+    }
 }
